@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
-      group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || github.event.issue.number || github.event.check_run.pull_requests[0].number || github.event.workflow_run.pull_requests[0].number || github.run_id }}
+      group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number) || github.event.check_run.pull_requests[0].number || github.event.workflow_run.pull_requests[0].number || github.run_id }}
       cancel-in-progress: false
     if: |
       github.actor != 'merge-verdict[bot]' &&
@@ -45,7 +45,7 @@ jobs:
       (github.event_name != 'check_run' ||
         (github.event.check_run.name != 'merge-verdict' &&
          github.event.check_run.name != 'runner / merge-verdict' &&
-         github.event.check_run.app.slug != 'github-actions' &&
+         (github.event.check_run.app == null || github.event.check_run.app.slug != 'github-actions') &&
          github.event.check_run.pull_requests[0].number != null &&
          github.event.check_run.pull_requests[1] == null)) &&
       (github.event_name != 'workflow_run' ||

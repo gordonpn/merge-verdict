@@ -4,20 +4,65 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 const workflowDirectory = fileURLToPath(new URL("../../.github/workflows/", import.meta.url));
+const policyPath = fileURLToPath(new URL("../../.github/merge-verdict.yml", import.meta.url));
+
+interface WorkflowDefinition {
+  name?: string;
+  on?: {
+    workflow_run?: {
+      workflows?: string[];
+    };
+  };
+  jobs?: Record<string, { name?: string }>;
+}
+
+interface PolicyDefinition {
+  required_checks?: string[];
+}
 
 describe("automatic verdict workflow routing", () => {
   it("keeps configured producer names aligned with declared or registered workflow identities", () => {
-    const workflow = parse(readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8"));
-    const producerNames = readdirSync(workflowDirectory)
-      .filter((file) => file.endsWith(".yml") && file !== "merge-verdict.yml")
-      .map((file) => parse(readFileSync(`${workflowDirectory}/${file}`, "utf8")).name);
+    const workflow = parse(
+      readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8"),
+    ) as WorkflowDefinition;
+    const policy = parse(readFileSync(policyPath, "utf8")) as PolicyDefinition;
 
-    expect(workflow.on.workflow_run.workflows).toHaveLength(5);
-    for (const name of workflow.on.workflow_run.workflows) {
+    const producerWorkflows = readdirSync(workflowDirectory)
+      .filter((file) => file.endsWith(".yml") && file !== "merge-verdict.yml")
+      .map(
+        (file) => parse(readFileSync(`${workflowDirectory}/${file}`, "utf8")) as WorkflowDefinition,
+      );
+
+    const producerNames = producerWorkflows
+      .map((entry) => entry.name)
+      .filter((name): name is string => typeof name === "string" && name.length > 0);
+
+    const jobNameToWorkflowName = new Map<string, string>();
+    for (const producer of producerWorkflows) {
+      if (!producer.name || !producer.jobs) {
+        continue;
+      }
+      for (const job of Object.values(producer.jobs)) {
+        if (job.name) {
+          jobNameToWorkflowName.set(job.name, producer.name);
+        }
+      }
+    }
+
+    const configuredWorkflows = workflow.on?.workflow_run?.workflows ?? [];
+    expect(configuredWorkflows.length).toBeGreaterThan(0);
+    for (const name of configuredWorkflows) {
       // Default setup is registered as CodeQL; this does not prove dynamic completion delivery.
       // The inactive advanced YAML is named codeql.
       expect([...producerNames, "CodeQL"]).toContain(name);
     }
-    expect(workflow.on.workflow_run.workflows).not.toContain(workflow.name);
+    expect(configuredWorkflows).not.toContain(workflow.name);
+
+    for (const requiredCheck of policy.required_checks ?? []) {
+      const owningWorkflow = jobNameToWorkflowName.get(requiredCheck);
+      if (owningWorkflow) {
+        expect(configuredWorkflows).toContain(owningWorkflow);
+      }
+    }
   });
 });

@@ -371,7 +371,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     ["github-actions[bot]", "maintainer", true],
     ["maintainer", "other-app[bot]", true],
     ["", "maintainer", true],
-    ["maintainer", undefined, false],
+    ["maintainer", undefined, true],
   ] as const)(
     "checks both actor %s and sender %s on bot-comment refreshes",
     (actor, sender, skipped) => {
@@ -388,6 +388,32 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       ).toBe(skipped);
     },
   );
+
+  it("allows human sender type User and skips plain-login Bot apps on bot-comment refreshes", () => {
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: { login: "gordonpn", type: "User" },
+          comment: { user: { login: "github-actions[bot]" } },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "custom-app",
+        payload: {
+          action: "deleted",
+          sender: { login: "custom-app", type: "Bot" },
+          comment: { user: { login: "github-actions[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+  });
 
   it.each(["merge-verdict[bot]", "github-actions[bot]"])(
     "skips events triggered by %s",
