@@ -2,6 +2,13 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-11-28: Enable PR-Agent inline key-issue threads and resolved-thread reconciliation
+
+- Decision: Set `PR_REVIEWER.INLINE_KEY_ISSUES: "true"` and `PR_REVIEWER.MAX_PREVIOUS_FINDINGS_CHARS: "8000"` in `.github/workflows/pr-agent.yml`, leaving `src/normalizers/pr-agent.ts` and `src/policy/evaluator.ts` unchanged so Condition 3 continues to block on unresolved active findings.
+- Rationale: Publishing key issues as inline review threads allows maintainers to resolve addressed or false-positive threads (optionally with explanatory replies) and feed that thread state into subsequent `/review` runs so upstream PR-Agent can natively reconcile findings to `DISMISSED` or `RESOLVED`. Restoring `MAX_PREVIOUS_FINDINGS_CHARS` to `"8000"` preserves bounded prior-finding context for reconciliation, while findings that cannot map to a diff line still fall back to the review summary.
+- Rejected alternatives: Relaxing Condition 3 in `src/normalizers/pr-agent.ts` or `src/policy/evaluator.ts` weakens blocking guarantees across runs; keeping `MAX_PREVIOUS_FINDINGS_CHARS: "0"` starves cross-push reconciliation context; switching to a custom fork or external state store adds unnecessary maintenance.
+- Origin: [Issue #165](https://github.com/gordonpn/merge-verdict/issues/165).
+
 ## 2026-11-28: Preserve concerns when DeepSeek verdicts conflict
 
 - Decision: Keep a conflicting current-head review failed while parsing its material findings with the existing blocking-verdict defaults. Prefer qualifying current-head reviews before stale submissions, and match bold verdict values without stripping code or strike delimiters.
