@@ -259,16 +259,21 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const action = typeof payload?.action === "string" ? payload.action.trim().toLowerCase() : "";
     const commentRecord = asRecord(payload?.comment);
     const commentLogin = getNestedString(commentRecord, "user", "login");
-    const senderLogin = getNestedString(payload, "sender", "login");
-    const senderType = getNestedString(payload, "sender", "type").toLowerCase();
-    const authorAssociation =
-      typeof commentRecord?.author_association === "string"
-        ? commentRecord.author_association.trim().toUpperCase()
-        : "";
+    const senderRecord = asRecord(payload?.sender);
+    const senderLogin = typeof senderRecord?.login === "string" ? senderRecord.login.trim() : "";
+    const senderType =
+      typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
+    const senderAssociation =
+      typeof senderRecord?.author_association === "string"
+        ? senderRecord.author_association.trim().toUpperCase()
+        : typeof commentRecord?.author_association === "string"
+          ? commentRecord.author_association.trim().toUpperCase()
+          : "";
     const isCollaborator =
-      authorAssociation === "OWNER" ||
-      authorAssociation === "MEMBER" ||
-      authorAssociation === "COLLABORATOR";
+      (senderAssociation === "OWNER" ||
+        senderAssociation === "MEMBER" ||
+        senderAssociation === "COLLABORATOR") &&
+      senderType === "user";
     const isHumanActor =
       actor.length > 0 &&
       !isBotLogin(actor) &&

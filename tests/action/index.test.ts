@@ -396,10 +396,33 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(
       isSelfTriggeredEvent({
         eventName: "issue_comment",
+        actor: "renovate",
+        payload: {
+          action: "edited",
+          sender: {
+            login: "renovate",
+            type: "Bot",
+            author_association: "COLLABORATOR",
+          },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
         actor: "gordonpn",
         payload: {
           action: "edited",
-          sender: { login: "gordonpn", type: "User" },
+          sender: {
+            login: "gordonpn",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
           comment: {
             user: { login: "github-actions[bot]" },
             author_association: "COLLABORATOR",
@@ -817,7 +840,11 @@ describe("runAction end-to-end orchestration", () => {
               html_url: "https://github.com/gordonpn/merge-verdict/pull/42",
             },
           },
-          sender: { login: "maintainer", type: "User" },
+          sender: {
+            login: "maintainer",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
           comment: {
             user: { login: "github-actions[bot]" },
             author_association: "COLLABORATOR",
