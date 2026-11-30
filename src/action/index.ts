@@ -621,8 +621,13 @@ function hasCollectionDrift(
  * Reconciles workflow_run completion conclusions into collected check run records.
  *
  * When a parent workflow completes with a non-success conclusion (failure, cancelled, timed_out),
- * the child check runs are reconciled to that conclusion so API indexing latency cannot
- * cause Merge Verdict to emit a false PASS verdict.
+ * child check runs are reconciled to that conclusion. If API indexing latency has prevented the
+ * child check runs from appearing in the collected snapshot, synthetic completed records with distinct
+ * negative sentinel IDs are added so the policy immediately evaluates the non-success conclusion,
+ * preventing a false PASS verdict.
+ *
+ * When a parent workflow completes successfully, no synthetic passing records are fabricated. Child
+ * check runs must be independently observed from GitHub's checks API before emitting PASS.
  *
  * @param prData Collected pull request data.
  * @param workflowRun Raw workflow_run payload from GitHub Actions event.
@@ -641,6 +646,7 @@ export function reconcileWorkflowRunChecks(
     typeof workflowRun.conclusion === "string" ? workflowRun.conclusion.trim() : null;
   const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
 
+  // Succeeded parent workflows require child checks to be independently observed; never synthesize passing records.
   if (normalizedConclusion === null || normalizedConclusion === "success") {
     return prData;
   }
@@ -675,12 +681,31 @@ export function reconcileWorkflowRunChecks(
     }
   }
 
-  return matched
-    ? {
-        ...prData,
-        checkRuns: updatedCheckRuns,
+  if (!matched) {
+    const runId = typeof workflowRun.id === "number" ? Math.abs(workflowRun.id) : 1;
+    for (let index = 0; index < associatedCheckNames.length; index++) {
+      const checkName = associatedCheckNames[index];
+      if (checkName) {
+        updatedCheckRuns.push({
+          id: -(runId * 1000 + (index + 1)),
+          name: checkName,
+          status: "completed",
+          conclusion: rawConclusion,
+          commitSha: prData.headSha,
+          detailsUrl: null,
+          appSlug: "github-actions",
+          output: { title: null, summary: null, text: null },
+          startedAt: null,
+          completedAt: null,
+        });
       }
-    : prData;
+    }
+  }
+
+  return {
+    ...prData,
+    checkRuns: updatedCheckRuns,
+  };
 }
 
 /**
@@ -884,10 +909,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
     if (normalizedConclusion !== null && normalizedConclusion !== "success") {
       const associated = WORKFLOW_CHECK_RUN_NAMES.get(normalizedWorkflowName) ?? [];
-      const hasObservedAssociatedCheck = initialPrData.checkRuns.some((c) =>
-        associated.some((a) => a.toLowerCase() === c.name.toLowerCase()),
-      );
-      if (associated.length === 0 || !hasObservedAssociatedCheck) {
+      if (associated.length === 0) {
         executionErrors.push(
           `Triggering workflow_run "${workflowName}" completed with non-success conclusion "${rawConclusion}".`,
         );

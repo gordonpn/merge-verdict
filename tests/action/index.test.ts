@@ -954,7 +954,7 @@ describe("runAction end-to-end orchestration", () => {
     expect(result.snapshot?.checkRuns["ci / test"]?.conclusion).toBe("cancelled");
   });
 
-  it("records execution error when failing workflow_run has no matching collected check", async () => {
+  it("reconciles missing check runs for failing workflow_run completions so missing CI fails instead of pending", async () => {
     const fixture = createPullRequestFixture({ checkRuns: [] });
     const collectPullRequest = vi.fn().mockResolvedValue(fixture);
     const checks = createChecksFixture();
@@ -963,6 +963,7 @@ describe("runAction end-to-end orchestration", () => {
       JSON.stringify({
         action: "completed",
         workflow_run: {
+          id: 12345,
           name: "ci",
           conclusion: "failure",
           head_sha: fixture.headSha,
@@ -976,18 +977,8 @@ describe("runAction end-to-end orchestration", () => {
       checksClient: checks.client,
       codeEvidenceSatisfied: true,
     });
-    expect(result.verdict).toBe("ERROR");
-    expect(result.evaluation?.reasons).toContainEqual(
-      expect.objectContaining({
-        condition: 7,
-        outcome: "ERROR",
-        code: "EXECUTION_ERROR",
-        subject: expect.stringContaining(
-          'Triggering workflow_run "ci" completed with non-success conclusion "failure"',
-        ),
-      }),
-    );
-    expect(result.snapshot?.checkRuns["runner / test"]).toBeUndefined();
+    expect(result.verdict).toBe("FAIL");
+    expect(result.snapshot?.checkRuns["runner / test"]?.conclusion).toBe("failure");
   });
 
   it("keeps in_progress check runs pending when workflow_run succeeded but child checks are incomplete", async () => {
