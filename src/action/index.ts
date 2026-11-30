@@ -266,7 +266,6 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         ? commentRecord.author_association.trim().toUpperCase()
         : "";
     const isCollaborator =
-      authorAssociation.length === 0 ||
       authorAssociation === "OWNER" ||
       authorAssociation === "MEMBER" ||
       authorAssociation === "COLLABORATOR";

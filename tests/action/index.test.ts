@@ -382,7 +382,10 @@ describe("isSelfTriggeredEvent loop prevention", () => {
           payload: {
             action: "deleted",
             ...(sender ? { sender: { login: sender } } : {}),
-            comment: { user: { login: "github-actions[bot]" } },
+            comment: {
+              user: { login: "github-actions[bot]" },
+              author_association: "COLLABORATOR",
+            },
           },
         }).skipped,
       ).toBe(skipped);
@@ -397,10 +400,25 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         payload: {
           action: "edited",
           sender: { login: "gordonpn", type: "User" },
-          comment: { user: { login: "github-actions[bot]" } },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
         },
       }).skipped,
     ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: { login: "gordonpn", type: "User" },
+          comment: { user: { login: "github-actions[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
 
     expect(
       isSelfTriggeredEvent({
@@ -409,7 +427,10 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         payload: {
           action: "deleted",
           sender: { login: "custom-app", type: "Bot" },
-          comment: { user: { login: "github-actions[bot]" } },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
         },
       }).skipped,
     ).toBe(true);
@@ -421,7 +442,10 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         payload: {
           action: "edited",
           sender: { login: "gordonpn" },
-          comment: { user: { login: "github-actions[bot]" } },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
         },
       }).skipped,
     ).toBe(true);
@@ -433,7 +457,10 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         payload: {
           action: "edited",
           sender: { login: "gordonpn", type: "Organization" },
-          comment: { user: { login: "github-actions[bot]" } },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
         },
       }).skipped,
     ).toBe(true);
@@ -472,7 +499,10 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         payload: {
           action: "edited",
           sender: { login: "gordonpn", type: "User" },
-          comment: { user: { login: "github-actions[bot]" } },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
           pull_request: {
             head: { repo: { full_name: "fork-contributor/merge-verdict" } },
           },
@@ -557,7 +587,10 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         payload: {
           action: "edited",
           sender: { login: "gordonpn", type: "User" },
-          comment: { user: { login: "github-actions[bot]" } },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
         },
       }).skipped,
     ).toBe(false);
@@ -569,7 +602,10 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         payload: {
           action: "deleted",
           sender: { login: "gordonpn", type: "User" },
-          comment: { user: { login: "github-actions[bot]" } },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
         },
       }).skipped,
     ).toBe(false);
@@ -782,7 +818,10 @@ describe("runAction end-to-end orchestration", () => {
             },
           },
           sender: { login: "maintainer", type: "User" },
-          comment: { user: { login: "github-actions[bot]" } },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
         }),
       );
 
