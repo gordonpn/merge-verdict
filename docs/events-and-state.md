@@ -22,7 +22,7 @@ The following events are directly supported by GitHub Actions workflows and will
 
 Check and workflow completion events with zero or multiple associated PRs are skipped to avoid ambiguous routing. Use `workflow_dispatch` with an explicit PR number for these cases. Fork and comment-triggered reviewer runs with empty PR associations remain tracked in #169.
 
-For `issue_comment`, `issue.pull_request` contains links rather than the PR head repository. Human edits or deletions of known publisher-bot conversation comments refresh both same-repository and fork PRs. Review events, conversation comments, and inline comments execute trusted default-branch code and collect target PR state and protected-base policy through the API without executing or reading PR-head code from disk.
+For `issue_comment`, `issue.pull_request` contains links rather than the PR head repository. Human edits or deletions of known publisher-bot conversation comments refresh both same-repository and fork PRs. Under `pull_request_target`, the workflow executes with elevated `checks: write` permissions while checking out trusted default-branch code. Pull request content from external forks or branch heads (such as diffs, commits, and review comments) is treated strictly as untrusted external data read via authenticated GitHub REST and GraphQL APIs with bounded pagination and payload size limits, never executing untrusted code from pull request branches.
 
 ### 1.2. The Thread-Resolution Gap: `pull_request_review_thread`
 
@@ -143,6 +143,14 @@ Merge queue execution is not implemented by the current workflow. The following 
 - GitHub evaluates pull requests by generating a synthetic test-merge commit (`refs/pull/{number}/merge` or temporary queue ref) combining the PR branch with current `main`.
 - Workflows triggered by `merge_group` evaluate this synthetic merge commit SHA rather than the PR branch head SHA.
 - The integration must bind snapshot verification and status publication to the synthetic merge group SHA rather than the PR head SHA. Adding a trigger alone does not provide this contract.
+
+### 3.6. Workflow Run Freshness and Non-Success Conclusion Handling
+
+When Merge Verdict is triggered by a `workflow_run: [completed]` event:
+
+1. **Conclusion Verification**: The engine directly inspects `github.event.workflow_run.conclusion`. If the triggering parent workflow completed with a non-success conclusion (`failure`, `cancelled`, `timed_out`), the engine reconciles the corresponding check runs to non-success, preventing GitHub API indexing delays from publishing a false `PASS`.
+2. **Success Freshness**: If the triggering parent workflow completed with `conclusion: "success"`, child check runs must still be independently observed as completed and passing in the collected snapshot. If child check runs are still `in_progress` or unindexed, the policy evaluates `PENDING`, never `PASS`.
+3. **Publisher Precedence**: Pre-publication snapshot verification prevents stale evaluations from overwriting newer check publications, while workflow run conclusion reconciliation ensures the evaluation content itself reflects the parent workflow outcome.
 
 ## 4. State Transitions and Verdict Lifecycle
 

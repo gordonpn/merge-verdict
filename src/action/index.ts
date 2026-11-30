@@ -53,6 +53,17 @@ export const ALLOWED_WORKFLOW_RUN_NAMES = new Set([
 ]);
 
 /**
+ * Maps known parent workflow names to their authoritative check run identifiers.
+ */
+export const WORKFLOW_CHECK_RUN_NAMES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["ci", ["runner / test", "ci / test", "test"]],
+  ["coverage", ["runner / coverage", "coverage"]],
+  ["codeql", ["CodeQL"]],
+  ["deepseek review", ["runner / deepseek-review", "DeepSeek Review"]],
+  ["pr-agent", ["runner / pr-agent", "PR-Agent"]],
+]);
+
+/**
  * Terminal verdict values emitted by the GitHub Action entry point.
  */
 export type ActionVerdict = PolicyVerdict | "SKIPPED_SELF_EVENT";
@@ -607,6 +618,87 @@ function hasCollectionDrift(
 }
 
 /**
+ * Reconciles workflow_run completion conclusions into collected check run records.
+ *
+ * When a parent workflow completes with a non-success conclusion (failure, cancelled, timed_out),
+ * the child check runs are reconciled to that conclusion so API indexing latency cannot
+ * cause Merge Verdict to emit a false PASS verdict.
+ *
+ * @param prData Collected pull request data.
+ * @param workflowRun Raw workflow_run payload from GitHub Actions event.
+ * @returns Pull request data with reconciled check run conclusions.
+ */
+export function reconcileWorkflowRunChecks(
+  prData: GitHubPullRequestData,
+  workflowRun: Record<string, unknown> | null,
+): GitHubPullRequestData {
+  if (!workflowRun) {
+    return prData;
+  }
+  const workflowName = typeof workflowRun.name === "string" ? workflowRun.name.trim() : "";
+  const normalizedWorkflowName = workflowName.toLowerCase();
+  const rawConclusion =
+    typeof workflowRun.conclusion === "string" ? workflowRun.conclusion.trim() : null;
+  const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
+
+  if (normalizedConclusion === null || normalizedConclusion === "success") {
+    return prData;
+  }
+
+  const runHeadSha =
+    typeof workflowRun.head_sha === "string" ? workflowRun.head_sha.trim().toLowerCase() : null;
+  if (runHeadSha !== null && runHeadSha !== prData.headSha.toLowerCase()) {
+    return prData;
+  }
+
+  const associatedCheckNames = WORKFLOW_CHECK_RUN_NAMES.get(normalizedWorkflowName) ?? [];
+  if (associatedCheckNames.length === 0) {
+    return prData;
+  }
+
+  const updatedCheckRuns = [...prData.checkRuns];
+  let matched = false;
+  for (const checkName of associatedCheckNames) {
+    const existingIndex = updatedCheckRuns.findIndex(
+      (c) => c.name.toLowerCase() === checkName.toLowerCase(),
+    );
+    if (existingIndex >= 0) {
+      const existing = updatedCheckRuns[existingIndex];
+      if (existing) {
+        updatedCheckRuns[existingIndex] = {
+          ...existing,
+          status: "completed",
+          conclusion: rawConclusion,
+        };
+        matched = true;
+      }
+    }
+  }
+
+  if (!matched) {
+    for (const checkName of associatedCheckNames) {
+      updatedCheckRuns.push({
+        id: 0,
+        name: checkName,
+        status: "completed",
+        conclusion: rawConclusion,
+        commitSha: prData.headSha,
+        detailsUrl: null,
+        appSlug: "github-actions",
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      });
+    }
+  }
+
+  return {
+    ...prData,
+    checkRuns: updatedCheckRuns,
+  };
+}
+
+/**
  * Executes the Merge Verdict GitHub Action workflow entry point.
  */
 export async function runAction(options: ActionRuntimeOptions = {}): Promise<ActionRunResult> {
@@ -731,6 +823,9 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     failFast = parseBooleanInput(getActionInput("fail-fast", env), false);
     collector = options.collector ?? (options.createCollector ?? createGitHubCollector)(token);
     initialPrData = await collector.collectPullRequest(collectInput);
+    if (env.GITHUB_EVENT_NAME === "workflow_run") {
+      initialPrData = reconcileWorkflowRunChecks(initialPrData, asRecord(payload?.workflow_run));
+    }
     config = parseConfig(initialPrData.policyContent);
     snapshot = buildSnapshot(initialPrData, evaluatedAt, options.normalizers);
   } catch (error) {
@@ -779,7 +874,10 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
   };
 
   try {
-    const finalPrData = await collector.collectPullRequest(collectInput);
+    let finalPrData = await collector.collectPullRequest(collectInput);
+    if (env.GITHUB_EVENT_NAME === "workflow_run") {
+      finalPrData = reconcileWorkflowRunChecks(finalPrData, asRecord(payload?.workflow_run));
+    }
     const finalReviewSnapshot = buildSnapshot(finalPrData, evaluatedAt, options.normalizers);
     const collectionDrifted = hasCollectionDrift(initialPrData, finalPrData, trackBodyFreshness);
     finalSnapshot = {
@@ -790,6 +888,23 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     };
   } catch (error) {
     executionErrors.push(formatError(error));
+  }
+
+  if (env.GITHUB_EVENT_NAME === "workflow_run") {
+    const workflowRun = asRecord(payload?.workflow_run);
+    const workflowName = typeof workflowRun?.name === "string" ? workflowRun.name.trim() : "";
+    const normalizedWorkflowName = workflowName.toLowerCase();
+    const rawConclusion =
+      typeof workflowRun?.conclusion === "string" ? workflowRun.conclusion.trim() : null;
+    const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
+    if (normalizedConclusion !== null && normalizedConclusion !== "success") {
+      const associated = WORKFLOW_CHECK_RUN_NAMES.get(normalizedWorkflowName) ?? [];
+      if (associated.length === 0) {
+        executionErrors.push(
+          `Triggering workflow_run "${workflowName}" completed with non-success conclusion "${rawConclusion}".`,
+        );
+      }
+    }
   }
 
   const repositoryRules = [...(options.repositoryRules ?? [])];
@@ -821,6 +936,23 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     ...(codeEvidenceSatisfied !== undefined ? { codeEvidenceSatisfied } : {}),
   });
 
+  if (env.GITHUB_EVENT_NAME === "workflow_run") {
+    const workflowRun = asRecord(payload?.workflow_run);
+    const rawConclusion =
+      typeof workflowRun?.conclusion === "string" ? workflowRun.conclusion.trim() : null;
+    const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
+    if (
+      normalizedConclusion !== null &&
+      normalizedConclusion !== "success" &&
+      evaluation.verdict === "PASS"
+    ) {
+      evaluation = {
+        ...evaluation,
+        verdict: "FAIL",
+      };
+    }
+  }
+
   try {
     const publication = await publishCheckRun(checksClient, {
       owner: repository.owner,
@@ -840,6 +972,18 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       },
     });
     evaluation = { ...evaluation, verdict: publication.verdict };
+    if (env.GITHUB_EVENT_NAME === "workflow_run" && evaluation.verdict === "PASS") {
+      const workflowRun = asRecord(payload?.workflow_run);
+      const rawConclusion =
+        typeof workflowRun?.conclusion === "string" ? workflowRun.conclusion.trim() : null;
+      const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
+      if (normalizedConclusion !== null && normalizedConclusion !== "success") {
+        evaluation = {
+          ...evaluation,
+          verdict: "FAIL",
+        };
+      }
+    }
   } catch (error) {
     let diagnostic = formatError(error);
     try {

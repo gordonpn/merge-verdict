@@ -892,6 +892,168 @@ describe("runAction end-to-end orchestration", () => {
     );
   });
 
+  it("reconciles non-success workflow_run completions to failing check runs so failing CI never publishes PASS", async () => {
+    const fixture = createPullRequestFixture();
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action: "completed",
+        workflow_run: {
+          name: "ci",
+          conclusion: "failure",
+          head_sha: fixture.headSha,
+          pull_requests: [{ number: fixture.pullRequestNumber }],
+        },
+      }),
+    );
+    const result = await runAction({
+      env: baseEnv({ GITHUB_EVENT_NAME: "workflow_run" }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
+    expect(result.verdict).toBe("FAIL");
+    expect(result.snapshot?.checkRuns["ci / test"]?.conclusion).toBe("failure");
+    expect(result.evaluation?.reasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          condition: 1,
+          outcome: "FAIL",
+          code: "CHECK_FAILED",
+          subject: "ci / test",
+        }),
+      ]),
+    );
+  });
+
+  it("reconciles cancelled or timed-out workflow_run completions to non-passing verdicts", async () => {
+    const fixture = createPullRequestFixture();
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action: "completed",
+        workflow_run: {
+          name: "ci",
+          conclusion: "cancelled",
+          head_sha: fixture.headSha,
+          pull_requests: [{ number: fixture.pullRequestNumber }],
+        },
+      }),
+    );
+    const result = await runAction({
+      env: baseEnv({ GITHUB_EVENT_NAME: "workflow_run" }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
+    expect(result.verdict).toBe("FAIL");
+    expect(result.snapshot?.checkRuns["ci / test"]?.conclusion).toBe("cancelled");
+  });
+
+  it("reconciles missing check runs for failing workflow_run completions so missing CI fails instead of pending", async () => {
+    const fixture = createPullRequestFixture({ checkRuns: [] });
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action: "completed",
+        workflow_run: {
+          name: "ci",
+          conclusion: "failure",
+          head_sha: fixture.headSha,
+          pull_requests: [{ number: fixture.pullRequestNumber }],
+        },
+      }),
+    );
+    const result = await runAction({
+      env: baseEnv({ GITHUB_EVENT_NAME: "workflow_run" }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
+    expect(result.verdict).toBe("FAIL");
+    expect(result.snapshot?.checkRuns["runner / test"]?.conclusion).toBe("failure");
+  });
+
+  it("keeps in_progress check runs pending when workflow_run succeeded but child checks are incomplete", async () => {
+    const fixture = createPullRequestFixture({
+      checkRuns: [
+        {
+          id: 101,
+          name: "ci / test",
+          status: "in_progress",
+          conclusion: null,
+          commitSha: "fae800c4bf2c14072460e4b2a1790f29c96385a9",
+          detailsUrl: "https://github.com/gordonpn/merge-verdict/runs/101",
+          output: { title: null, summary: null, text: null },
+          startedAt: "2026-11-14T12:00:00Z",
+          completedAt: null,
+        },
+      ],
+    });
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action: "completed",
+        workflow_run: {
+          name: "ci",
+          conclusion: "success",
+          head_sha: fixture.headSha,
+          pull_requests: [{ number: fixture.pullRequestNumber }],
+        },
+      }),
+    );
+    const result = await runAction({
+      env: baseEnv({ GITHUB_EVENT_NAME: "workflow_run" }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
+    expect(result.verdict).toBe("PENDING");
+    expect(result.evaluation?.reasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          condition: 1,
+          outcome: "PENDING",
+          code: "CHECK_INCOMPLETE",
+          subject: "ci / test",
+        }),
+      ]),
+    );
+  });
+
+  it("does not reconcile workflow_run completions for obsolete head SHAs", async () => {
+    const fixture = createPullRequestFixture();
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action: "completed",
+        workflow_run: {
+          name: "ci",
+          conclusion: "failure",
+          head_sha: "0000000000000000000000000000000000000000",
+          pull_requests: [{ number: fixture.pullRequestNumber }],
+        },
+      }),
+    );
+    const result = await runAction({
+      env: baseEnv({ GITHUB_EVENT_NAME: "workflow_run" }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
+    expect(result.snapshot?.checkRuns["ci / test"]?.conclusion).toBe("success");
+  });
+
   it.each(["edited", "deleted"])(
     "refreshes a fork PR after a human %s a bot conversation comment with only a PR link",
     async (action) => {
