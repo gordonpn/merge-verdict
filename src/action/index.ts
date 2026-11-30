@@ -884,7 +884,10 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
     if (normalizedConclusion !== null && normalizedConclusion !== "success") {
       const associated = WORKFLOW_CHECK_RUN_NAMES.get(normalizedWorkflowName) ?? [];
-      if (associated.length === 0) {
+      const hasObservedAssociatedCheck = initialPrData.checkRuns.some((c) =>
+        associated.some((a) => a.toLowerCase() === c.name.toLowerCase()),
+      );
+      if (associated.length === 0 || !hasObservedAssociatedCheck) {
         executionErrors.push(
           `Triggering workflow_run "${workflowName}" completed with non-success conclusion "${rawConclusion}".`,
         );

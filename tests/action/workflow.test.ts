@@ -163,9 +163,11 @@ describe("automatic verdict workflow routing", () => {
 
     const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
     expect(rawWorkflow).toContain("github.run_id");
+    expect(rawWorkflow).toContain("github.event.check_run.pull_requests != null");
     expect(rawWorkflow).toContain("github.event.check_run.pull_requests[0] != null");
     expect(rawWorkflow).toContain("github.event.check_run.pull_requests[0].number != null");
     expect(rawWorkflow).toContain("github.event.check_run.pull_requests[1] == null");
+    expect(rawWorkflow).toContain("github.event.workflow_run.pull_requests != null");
     expect(rawWorkflow).toContain("github.event.workflow_run.pull_requests[0] != null");
     expect(rawWorkflow).toContain("github.event.workflow_run.pull_requests[0].number != null");
     expect(rawWorkflow).toContain("github.event.workflow_run.pull_requests[1] == null");
