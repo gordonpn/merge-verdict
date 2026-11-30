@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { ALLOWED_WORKFLOW_RUN_NAMES } from "../../src/action/index.js";
 
 const workflowDirectory = fileURLToPath(new URL("../../.github/workflows/", import.meta.url));
 const policyPath = fileURLToPath(new URL("../../.github/merge-verdict.yml", import.meta.url));
@@ -64,6 +65,15 @@ describe("automatic verdict workflow routing", () => {
         expect(configuredWorkflows).toContain(owningWorkflow);
       }
     }
+  });
+
+  it("keeps ALLOWED_WORKFLOW_RUN_NAMES in sync with on.workflow_run.workflows", () => {
+    const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
+    const workflow = parse(rawWorkflow) as WorkflowDefinition;
+    const declaredWorkflows = (workflow.on?.workflow_run?.workflows ?? []).map((name) =>
+      name.toLowerCase(),
+    );
+    expect(new Set(declaredWorkflows)).toEqual(ALLOWED_WORKFLOW_RUN_NAMES);
   });
 
   it("pins actions/checkout to the default branch under pull_request_target", () => {
@@ -141,9 +151,9 @@ describe("automatic verdict workflow routing", () => {
 
     const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
     expect(rawWorkflow).toContain("github.run_id");
-    expect(rawWorkflow).toContain("github.event.check_run.pull_requests[0] != null");
+    expect(rawWorkflow).toContain("github.event.check_run.pull_requests[0].number != null");
     expect(rawWorkflow).toContain("github.event.check_run.pull_requests[1] == null");
-    expect(rawWorkflow).toContain("github.event.workflow_run.pull_requests[0] != null");
+    expect(rawWorkflow).toContain("github.event.workflow_run.pull_requests[0].number != null");
     expect(rawWorkflow).toContain("github.event.workflow_run.pull_requests[1] == null");
     expect(rawWorkflow).toContain(
       "github.event.issue.pull_request != null && github.event.issue.number != null",

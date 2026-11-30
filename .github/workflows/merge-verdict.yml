@@ -33,9 +33,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
-      # Serializes runs per pull request with fully null-safe expressions for empty or multi-PR events.
-      # The fallback to github.run_id is safely reached only for non-PR or ambiguous events that jobs.evaluate.if rejects.
-      group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number) || (github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[1] == null && github.event.check_run.pull_requests[0].number) || (github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[1] == null && github.event.workflow_run.pull_requests[0].number) || github.run_id }}
+      # Mirrors jobs.evaluate.if and extractPullRequestNumber by requiring pull_requests[1] == null
+      # so multi-PR or empty-PR runs do not occupy single-PR serialization slots and fall back safely to github.run_id.
+      group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number) || (github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null && github.event.check_run.pull_requests[0].number) || (github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null && github.event.workflow_run.pull_requests[0].number) || github.run_id }}
       cancel-in-progress: false
     if: |
       (github.event_name == 'workflow_run' || github.event_name == 'check_run' ||

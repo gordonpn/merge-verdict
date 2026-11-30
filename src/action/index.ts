@@ -437,6 +437,7 @@ export function extractPullRequestNumber(
     return parsePositiveSafeInteger(issue.number);
   }
 
+  // Evaluates check_run before workflow_run because check_run payloads carry direct check associations.
   for (const runKey of ["check_run", "workflow_run"] as const) {
     const runRecord = asRecord(payload[runKey]);
     if (Array.isArray(runRecord?.pull_requests) && runRecord.pull_requests.length === 1) {

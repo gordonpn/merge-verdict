@@ -359,6 +359,14 @@ describe("publishGeneratedReview", () => {
 
       expect(result.status, result.stderr).toBe(0);
       expect(existsSync(provenancePath)).toBe(true);
+      const evidence: unknown = JSON.parse(readFileSync(provenancePath, "utf8"));
+      expect(evidence).toMatchObject({
+        schema_version: 2,
+        workflow_path: ".github/workflows/pr-agent.yml",
+        comment_id: 101,
+        head_sha: context().headSha,
+        run_attempt: 2,
+      });
     } finally {
       rmSync(directory, { recursive: true });
     }

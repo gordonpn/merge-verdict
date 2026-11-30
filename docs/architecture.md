@@ -142,7 +142,7 @@ The publisher translates the engine verdict into official GitHub artifacts while
 
 ### 3.7. Actions Execution Boundary and Invariants
 
-- **Base-Branch Code Execution**: Under `pull_request_target`, the workflow executes with elevated `checks: write` permissions. To preserve repository security boundaries, the workflow exclusively checks out and executes code from the protected base branch (`${{ github.event.repository.default_branch }}`), never executing untrusted code from pull request branches or external forks.
+- **Base-Branch Code Execution**: Under `pull_request_target`, the workflow executes with elevated `checks: write` permissions. To preserve repository security boundaries, the workflow exclusively checks out and executes code from the protected base branch (`${{ github.event.repository.default_branch }}`), never executing untrusted code from pull request branches or external forks. Branch protection on the repository default branch is strictly required for this trust invariant to hold; without branch protection, direct pushes could modify base-branch workflow definitions.
 - **Per-PR Serialized Queue Invariant**: For a given pull request, at most one evaluation publishes at a time; new events queue rather than cancelling active publications (`cancel-in-progress: false`). GitHub maintains at most one active and one queued pending run per group.
 - **Workflow-Level Trigger Filtering**: In addition to engine-level validation, the workflow `if` gate directly filters `workflow_run` events to authoritative workflows (`ci`, `coverage`, `CodeQL`, `DeepSeek Review`, `PR-Agent`) and ensures multi-PR or empty-PR events fall back safely to `github.run_id`.
 
