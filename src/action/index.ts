@@ -57,6 +57,24 @@ export const ALLOWED_WORKFLOW_RUN_NAMES = new Set([
 ]);
 
 /**
+ * Known automated reviewer bots permitted to trigger evaluation on pull_request_review events.
+ * Stored in lower-case for case-insensitive normalization against review.user.login.
+ */
+export const ALLOWED_REVIEWER_BOTS = new Set([
+  "coderabbitai",
+  "coderabbitai[bot]",
+  "pr-agent",
+  "pr-agent[bot]",
+  "deepseek-review",
+  "deepseek-review[bot]",
+  "sourcery-ai",
+  "sourcery-ai[bot]",
+  "copilot-pull-request-reviewer[bot]",
+  "chatgpt-codex-connector",
+  "chatgpt-codex-connector[bot]",
+]);
+
+/**
  * Terminal verdict values emitted by the GitHub Action entry point.
  */
 export type ActionVerdict = PolicyVerdict | "SKIPPED_SELF_EVENT";
@@ -296,13 +314,19 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
 
   if (eventName === "pull_request_review") {
     const reviewLogin = getNestedString(asRecord(payload?.review), "user", "login");
-    // Invariant: Only self-bots (merge-verdict, github-actions, dependabot) are excluded here.
-    // Third-party bot reviews (e.g. CodeRabbit, PR-Agent, DeepSeek) are intentionally permitted
-    // to trigger evaluation so newly completed automated reviews refresh the verdict.
+    // Invariant: Self-bots (merge-verdict, github-actions, dependabot) are unconditionally excluded.
     if (isSelfBotLogin(reviewLogin)) {
       return {
         skipped: true,
         reason: `Ignored pull_request_review event authored by "${reviewLogin}".`,
+      };
+    }
+    // Only registered automated reviewers are permitted to trigger verification so unlisted bots cannot cause re-evaluations.
+    const isBot = isBotLogin(reviewLogin);
+    if (isBot && !ALLOWED_REVIEWER_BOTS.has(reviewLogin.toLowerCase())) {
+      return {
+        skipped: true,
+        reason: `Ignored pull_request_review event authored by unlisted bot "${reviewLogin}".`,
       };
     }
   }
@@ -648,6 +672,8 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     });
   }
 
+  // Invariant: Unindexed or missing check runs are never synthesized with placeholder records.
+  // Downstream policy evaluation verifies observed Checks API state directly.
   const selfTrigger = isSelfTriggeredEvent({
     eventName: env.GITHUB_EVENT_NAME,
     actor: env.GITHUB_ACTOR,
@@ -885,6 +911,8 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     });
   }
 
+  // Invariant: Allowlisted workflow_run completions trigger fresh Checks API collection.
+  // Synthetic execution errors are not pushed on completion; observed checks determine the verdict.
   const checksReport = formatChecksReport(snapshot, {
     verdict: evaluation.verdict,
     evaluatedAt,

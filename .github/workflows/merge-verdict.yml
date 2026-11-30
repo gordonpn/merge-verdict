@@ -38,13 +38,15 @@ jobs:
       group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number) || (github.event.check_run.pull_requests != null && github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null && github.event.check_run.pull_requests[0].number) || (github.event.workflow_run.pull_requests != null && github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null && github.event.workflow_run.pull_requests[0].number) || github.run_id }}
       cancel-in-progress: false
     # Filter self-bots (merge-verdict, github-actions, dependabot) at the workflow gate.
-    # Third-party bot reviews (e.g. CodeRabbit, PR-Agent, DeepSeek) are intentionally allowed
-    # to trigger verification so newly completed automated reviews refresh the verdict.
+    # Configured third-party bot reviews (e.g. CodeRabbit, PR-Agent, DeepSeek) evaluate via ALLOWED_REVIEWER_BOTS in the engine.
     if: |
       (github.event_name == 'workflow_run' || github.event_name == 'check_run' ||
         (github.actor != 'merge-verdict[bot]' &&
+         github.actor != 'merge-verdict' &&
          github.actor != 'github-actions[bot]' &&
-         github.actor != 'dependabot[bot]')) &&
+         github.actor != 'github-actions' &&
+         github.actor != 'dependabot[bot]' &&
+         github.actor != 'dependabot')) &&
       (inputs.pull_request_number != null ||
        github.event.pull_request.number != null ||
        (github.event.issue.pull_request != null && github.event.issue.number != null) ||

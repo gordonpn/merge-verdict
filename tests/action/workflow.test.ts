@@ -176,8 +176,11 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).toContain("github.event.check_run.app.slug != 'github-actions'");
     expect(evaluateIf).toContain("github.event.check_run.app.slug != 'GitHub-Actions'");
     expect(evaluateIf).toContain("github.actor != 'merge-verdict[bot]'");
+    expect(evaluateIf).toContain("github.actor != 'merge-verdict'");
     expect(evaluateIf).toContain("github.actor != 'github-actions[bot]'");
+    expect(evaluateIf).toContain("github.actor != 'github-actions'");
     expect(evaluateIf).toContain("github.actor != 'dependabot[bot]'");
+    expect(evaluateIf).toContain("github.actor != 'dependabot'");
     expect(evaluateIf).toContain("github.event.pull_request.number != null");
 
     const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
@@ -196,5 +199,70 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).toContain(
       'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
     );
+  });
+
+  it("evaluates concurrency group expression semantics across edge cases", () => {
+    function evaluateConcurrencyGroup(input: {
+      inputs?: { pull_request_number?: string | null };
+      event?: {
+        pull_request?: { number?: number | null };
+        issue?: { pull_request?: Record<string, unknown> | null; number?: number | null };
+        check_run?: { pull_requests?: Array<{ number?: number | null }> | null };
+        workflow_run?: { pull_requests?: Array<{ number?: number | null }> | null };
+      };
+      run_id: string;
+    }): string {
+      const prNumber =
+        input.inputs?.pull_request_number ||
+        input.event?.pull_request?.number ||
+        (input.event?.issue?.pull_request != null &&
+          input.event?.issue?.number != null &&
+          input.event.issue.number) ||
+        (input.event?.check_run?.pull_requests != null &&
+          input.event.check_run.pull_requests[0] != null &&
+          input.event.check_run.pull_requests[0].number != null &&
+          input.event.check_run.pull_requests[1] == null &&
+          input.event.check_run.pull_requests[0].number) ||
+        (input.event?.workflow_run?.pull_requests != null &&
+          input.event.workflow_run.pull_requests[0] != null &&
+          input.event.workflow_run.pull_requests[0].number != null &&
+          input.event.workflow_run.pull_requests[1] == null &&
+          input.event.workflow_run.pull_requests[0].number) ||
+        input.run_id;
+
+      return `merge-verdict-${prNumber}`;
+    }
+
+    const runId = "123456";
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: { check_run: { pull_requests: [] } },
+      }),
+    ).toBe(`merge-verdict-${runId}`);
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: { check_run: { pull_requests: [{ number: 1 }, { number: 2 }] } },
+      }),
+    ).toBe(`merge-verdict-${runId}`);
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: { check_run: { pull_requests: [{ number: null }] } },
+      }),
+    ).toBe(`merge-verdict-${runId}`);
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: { issue: { pull_request: null, number: 154 } },
+      }),
+    ).toBe(`merge-verdict-${runId}`);
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: { check_run: { pull_requests: [{ number: 154 }] } },
+      }),
+    ).toBe("merge-verdict-154");
   });
 });
