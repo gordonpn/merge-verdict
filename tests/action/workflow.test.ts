@@ -88,4 +88,43 @@ describe("automatic verdict workflow routing", () => {
       ["$", "{{ github.event.repository.default_branch }}"].join(""),
     );
   });
+
+  it("configures event triggers and review gates without fork exclusion", () => {
+    const raw = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
+    const workflow = parse(raw) as {
+      on?: {
+        pull_request_target?: { types?: string[] };
+        pull_request_review?: { types?: string[] };
+        pull_request_review_comment?: { types?: string[] };
+        issue_comment?: { types?: string[] };
+        check_run?: { types?: string[] };
+        workflow_run?: { types?: string[] };
+      };
+      jobs?: {
+        evaluate?: {
+          if?: string;
+        };
+      };
+    };
+
+    expect(workflow.on?.pull_request_target?.types).toEqual([
+      "opened",
+      "synchronize",
+      "reopened",
+      "ready_for_review",
+      "edited",
+    ]);
+    expect(workflow.on?.pull_request_review?.types).toEqual(["submitted", "edited", "dismissed"]);
+    expect(workflow.on?.pull_request_review_comment?.types).toEqual([
+      "created",
+      "edited",
+      "deleted",
+    ]);
+    expect(workflow.on?.issue_comment?.types).toEqual(["created", "edited", "deleted"]);
+    expect(workflow.on?.check_run?.types).toEqual(["completed"]);
+    expect(workflow.on?.workflow_run?.types).toEqual(["completed"]);
+
+    const evaluateIf = workflow.jobs?.evaluate?.if ?? "";
+    expect(evaluateIf).not.toContain("head.repo.full_name == github.repository");
+  });
 });

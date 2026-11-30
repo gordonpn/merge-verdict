@@ -449,6 +449,22 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: { login: "gordonpn", type: "User" },
+          comment: { user: { login: "github-actions[bot]" } },
+          pull_request: {
+            head: { repo: { full_name: "fork-contributor/merge-verdict" } },
+          },
+          repository: { full_name: "gordonpn/merge-verdict" },
+        },
+      }).skipped,
+    ).toBe(false);
   });
 
   it.each(["merge-verdict[bot]", "github-actions[bot]"])(

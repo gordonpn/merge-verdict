@@ -258,25 +258,15 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const commentLogin = getNestedString(asRecord(payload?.comment), "user", "login");
     const senderLogin = getNestedString(payload, "sender", "login");
     const senderType = getNestedString(payload, "sender", "type").toLowerCase();
-    const pullHeadRepo = getNestedString(
-      asRecord(asRecord(payload?.pull_request)?.head),
-      "repo",
-      "full_name",
-    );
-    const baseRepo = getNestedString(payload, "repository", "full_name");
-    const isCrossRepoFork =
-      pullHeadRepo.length > 0 && baseRepo.length > 0 && pullHeadRepo !== baseRepo;
     const isHumanActor =
       actor.length > 0 &&
       !isBotLogin(actor) &&
       senderLogin.length > 0 &&
       !isBotLogin(senderLogin) &&
       senderType === "user";
-    // Inline review comments carry head repository identity, so exclude known cross-repo forks.
-    // Conversation comments carry only a PR link; human edits/deletions intentionally refresh
-    // both same-repo and fork PRs through trusted runner code and API-collected base policy.
-    const isHumanRefresh =
-      (action === "edited" || action === "deleted") && isHumanActor && !isCrossRepoFork;
+    // Human edits or deletions of publisher bot comments refresh both same-repo and fork PRs
+    // through trusted default-branch runner code and API-collected base policy.
+    const isHumanRefresh = (action === "edited" || action === "deleted") && isHumanActor;
     if (isSelfBotLogin(commentLogin) && !isHumanRefresh) {
       return {
         skipped: true,
