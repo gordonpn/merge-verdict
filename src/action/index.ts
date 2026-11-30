@@ -299,6 +299,20 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored workflow_run event for self workflow "${workflowName}".`,
       };
     }
+    const headRepoFullName = getNestedString(workflowRun, "head_repository", "full_name");
+    const repoFullName =
+      getNestedString(payload, "repository", "full_name") ||
+      getNestedString(workflowRun, "repository", "full_name");
+    if (
+      headRepoFullName.length > 0 &&
+      repoFullName.length > 0 &&
+      headRepoFullName.toLowerCase() !== repoFullName.toLowerCase()
+    ) {
+      return {
+        skipped: true,
+        reason: `Ignored workflow_run event from fork repository "${headRepoFullName}". Producer workflows must originate from "${repoFullName}".`,
+      };
+    }
     if (!ALLOWED_WORKFLOW_RUN_NAMES.has(normalizedWorkflowName)) {
       return {
         skipped: true,
@@ -332,13 +346,18 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       };
     }
     const senderRecord = asRecord(payload?.sender);
+    const senderLogin = typeof senderRecord?.login === "string" ? senderRecord.login.trim() : "";
     const senderType =
       typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
-    const isActorBot = isBotLogin(actor) || senderType === "bot";
-    if (isActorBot && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase())) {
+    const isActorBot = isBotLogin(actor) || senderType === "bot" || isBotLogin(senderLogin);
+    if (
+      isActorBot &&
+      !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase()) &&
+      !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase())
+    ) {
       return {
         skipped: true,
-        reason: `Ignored pull_request_review event triggered by unlisted bot actor "${actor}".`,
+        reason: `Ignored pull_request_review event triggered by unlisted bot actor "${actor || senderLogin}".`,
       };
     }
   }
@@ -510,6 +529,13 @@ export function extractPullRequestNumber(
   // Evaluates check_run before workflow_run because check_run payloads carry direct check associations.
   for (const runKey of ["check_run", "workflow_run"] as const) {
     const runRecord = asRecord(payload[runKey]);
+    if (runKey === "workflow_run") {
+      const workflowName =
+        typeof runRecord?.name === "string" ? runRecord.name.trim().toLowerCase() : "";
+      if (!ALLOWED_WORKFLOW_RUN_NAMES.has(workflowName)) {
+        continue;
+      }
+    }
     if (Array.isArray(runRecord?.pull_requests) && runRecord.pull_requests.length === 1) {
       const firstPr = asRecord(runRecord.pull_requests[0]);
       if (firstPr?.number !== undefined && firstPr.number !== null) {

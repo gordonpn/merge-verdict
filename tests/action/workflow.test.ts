@@ -202,6 +202,9 @@ describe("automatic verdict workflow routing", () => {
       "github.event.issue.pull_request != null && github.event.issue.number != null",
     );
     expect(evaluateIf).toContain(
+      "github.event.workflow_run.head_repository.full_name == github.event.repository.full_name",
+    );
+    expect(evaluateIf).toContain(
       'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
     );
   });

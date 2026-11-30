@@ -330,19 +330,25 @@ describe("repository and pull request number extraction", () => {
 
     expect(
       extractPullRequestNumber(undefined, {
-        workflow_run: { pull_requests: [{ number: 88 }] },
+        workflow_run: { name: "ci", pull_requests: [{ number: 88 }] },
       }),
     ).toBe(88);
 
     expect(
       extractPullRequestNumber(undefined, {
-        workflow_run: { pull_requests: [{ number: 88 }, { number: 89 }] },
+        workflow_run: { name: "unlisted-workflow", pull_requests: [{ number: 88 }] },
       }),
     ).toBeNull();
 
     expect(
       extractPullRequestNumber(undefined, {
-        workflow_run: { pull_requests: [] },
+        workflow_run: { name: "ci", pull_requests: [{ number: 88 }, { number: 89 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        workflow_run: { name: "ci", pull_requests: [] },
       }),
     ).toBeNull();
 
@@ -637,6 +643,17 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "evil-app",
         payload: {
           review: { user: { login: "evil-app", type: "Bot" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "evil-app",
+        payload: {
+          sender: { login: "evil-app", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]" } },
         },
       }).skipped,
     ).toBe(true);
@@ -970,6 +987,20 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     });
     expect(unlistedRun.skipped).toBe(true);
     expect(unlistedRun.reason).toContain("Actions workflows must be allowlisted");
+
+    const forkRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "attacker/merge-verdict" },
+        },
+      },
+    });
+    expect(forkRun.skipped).toBe(true);
+    expect(forkRun.reason).toContain("from fork repository");
   });
 
   it("skips plain-login bots without [bot] suffix on interactive events", () => {
