@@ -293,7 +293,10 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const workflowRun = asRecord(payload?.workflow_run);
     const workflowName = typeof workflowRun?.name === "string" ? workflowRun.name.trim() : "";
     const normalizedWorkflowName = workflowName.toLowerCase();
-    if (normalizedWorkflowName === "merge-verdict") {
+    if (
+      normalizedWorkflowName === "merge-verdict" ||
+      normalizedWorkflowName === "runner / merge-verdict"
+    ) {
       return {
         skipped: true,
         reason: `Ignored workflow_run event for self workflow "${workflowName}".`,
@@ -526,6 +529,7 @@ export function extractPullRequestNumber(
     return parsePositiveSafeInteger(issue.number);
   }
 
+  // Defensive guard: reject synthesized payloads where both run blocks are present with conflicting PR associations.
   const checkRun = asRecord(payload.check_run);
   const workflowRun = asRecord(payload.workflow_run);
   const checkRunPrs = Array.isArray(checkRun?.pull_requests) ? checkRun.pull_requests : null;

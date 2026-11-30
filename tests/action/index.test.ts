@@ -996,6 +996,16 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(selfRun.skipped).toBe(true);
     expect(selfRun.reason).toContain("merge-verdict");
 
+    const selfJobRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        workflow_run: { name: "runner / merge-verdict" },
+      },
+    });
+    expect(selfJobRun.skipped).toBe(true);
+    expect(selfJobRun.reason).toContain("runner / merge-verdict");
+
     for (const name of [
       "ci",
       "CI",
