@@ -245,6 +245,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const checkRun = asRecord(payload?.check_run);
     const checkName = typeof checkRun?.name === "string" ? checkRun.name.trim() : "";
     const normalizedCheckName = checkName.toLowerCase();
+    // Normalize app slug to lowercase to mirror the workflow if gate check.
     const appSlug = getNestedString(checkRun, "app", "slug").toLowerCase();
     const isExactSelfCheck =
       normalizedCheckName === "merge-verdict" ||
@@ -285,6 +286,8 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
 
   if (eventName === "pull_request_review") {
     const reviewLogin = getNestedString(asRecord(payload?.review), "user", "login");
+    // Only self-bots are excluded here. Third-party bot reviews (e.g. CodeRabbit, PR-Agent,
+    // DeepSeek) are intentionally permitted to trigger evaluation so new reviews refresh verdicts.
     if (isSelfBotLogin(reviewLogin)) {
       return {
         skipped: true,
@@ -317,8 +320,11 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       !isBotLogin(senderLogin) &&
       senderType === "user" &&
       isCollaborator;
-    // Human edits or deletions of publisher bot comments refresh both same-repo and fork PRs
-    // through trusted default-branch runner code and API-collected base policy.
+    // Human edits or deletions of publisher bot comments (isSelfBotLogin) refresh both same-repo
+    // and fork PRs through trusted default-branch runner code and API-collected base policy.
+    // Evidence integrity is protected because the collector validates cryptographic body digests
+    // against trusted provenance check runs (see src/collector/pr-agent-provenance.ts); edited
+    // comment bodies that fail digest verification are rejected as reviewer evidence.
     const isHumanRefresh = (action === "edited" || action === "deleted") && isHumanActor;
     if (isSelfBotLogin(commentLogin) && !isHumanRefresh) {
       return {

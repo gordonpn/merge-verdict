@@ -758,6 +758,36 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     );
   });
 
+  it("skips check_run events from GitHub-Actions with mixed casing", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      payload: {
+        check_run: {
+          name: "ci / test",
+          app: { slug: "GitHub-Actions" },
+        },
+      },
+    });
+    expect(result.skipped).toBe(true);
+    expect(result.reason).toContain(
+      "from github-actions. Actions workflows refresh via workflow_run",
+    );
+  });
+
+  it("allows pull_request_review events authored by third-party bot reviewers", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "pull_request_review",
+      actor: "coderabbitai[bot]",
+      payload: {
+        review: {
+          user: { login: "coderabbitai[bot]" },
+        },
+      },
+    });
+    expect(result.skipped).toBe(false);
+  });
+
   it("skips workflow_run events for merge-verdict while allowing parent CI workflows", () => {
     const selfRun = isSelfTriggeredEvent({
       eventName: "workflow_run",
