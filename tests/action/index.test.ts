@@ -413,6 +413,30 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: { login: "gordonpn" },
+          comment: { user: { login: "github-actions[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: { login: "gordonpn", type: "Organization" },
+          comment: { user: { login: "github-actions[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
   });
 
   it.each(["merge-verdict[bot]", "github-actions[bot]"])(
@@ -489,7 +513,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "edited",
-          sender: { login: "gordonpn" },
+          sender: { login: "gordonpn", type: "User" },
           comment: { user: { login: "github-actions[bot]" } },
         },
       }).skipped,
@@ -501,7 +525,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "deleted",
-          sender: { login: "gordonpn" },
+          sender: { login: "gordonpn", type: "User" },
           comment: { user: { login: "github-actions[bot]" } },
         },
       }).skipped,
@@ -699,7 +723,7 @@ describe("runAction end-to-end orchestration", () => {
               html_url: "https://github.com/gordonpn/merge-verdict/pull/42",
             },
           },
-          sender: { login: "maintainer" },
+          sender: { login: "maintainer", type: "User" },
           comment: { user: { login: "github-actions[bot]" } },
         }),
       );

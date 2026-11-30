@@ -271,7 +271,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       !isBotLogin(actor) &&
       senderLogin.length > 0 &&
       !isBotLogin(senderLogin) &&
-      senderType !== "bot";
+      senderType === "user";
     // Inline review comments carry head repository identity, so exclude known cross-repo forks.
     // Conversation comments carry only a PR link; human edits/deletions intentionally refresh
     // both same-repo and fork PRs through trusted runner code and API-collected base policy.

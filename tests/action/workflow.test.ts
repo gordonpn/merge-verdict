@@ -65,4 +65,27 @@ describe("automatic verdict workflow routing", () => {
       }
     }
   });
+
+  it("pins actions/checkout to the default branch under pull_request_target", () => {
+    const raw = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
+    const workflow = parse(raw) as {
+      jobs?: {
+        evaluate?: {
+          steps?: Array<{
+            name?: string;
+            uses?: string;
+            with?: { ref?: string };
+          }>;
+        };
+      };
+    };
+
+    const checkoutStep = workflow.jobs?.evaluate?.steps?.find((step) =>
+      step.uses?.startsWith("actions/checkout"),
+    );
+    expect(checkoutStep).toBeDefined();
+    expect(checkoutStep?.with?.ref).toBe(
+      ["$", "{{ github.event.repository.default_branch }}"].join(""),
+    );
+  });
 });
