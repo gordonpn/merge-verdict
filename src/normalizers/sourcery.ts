@@ -26,6 +26,15 @@ function isSourceryAuthor(login: string | null): boolean {
   return login !== null && SOURCERY_LOGINS.has(login.toLowerCase());
 }
 
+function getRepositoryOwner(repository?: string): string | null {
+  if (!repository) {
+    return null;
+  }
+  const parts = repository.trim().split("/");
+  const owner = parts[0]?.trim().toLowerCase();
+  return parts.length === 2 && owner && owner.length > 0 ? owner : null;
+}
+
 function isRateLimited(
   checkRun: GitHubCheckRun | undefined,
   reviews: readonly GitHubReviewSubmission[],
@@ -88,9 +97,25 @@ function parseSeverity(body: string): Severity {
   return "MEDIUM";
 }
 
-function parseAcknowledgedCommitSha(body: string): string | undefined {
-  const match = body.match(/Addressed in\s+\[?([a-f0-9]{7,40})\]?/i);
-  return match ? match[1] : undefined;
+function parseAcknowledgedCommitSha(
+  comments: readonly { authorLogin: string | null; body: string }[],
+  repoOwner: string | null,
+): string | undefined {
+  for (const comment of comments) {
+    const isAllowedAuthor =
+      isSourceryAuthor(comment.authorLogin) ||
+      Boolean(repoOwner && comment.authorLogin?.trim().toLowerCase() === repoOwner);
+    if (!isAllowedAuthor) {
+      continue;
+    }
+    const match = comment.body.match(
+      /(?:Addressed|Resolved)\s+in\s+(?:commit\s+)?\[?([a-f0-9]{7,40})\]?/i,
+    );
+    if (match?.[1]) {
+      return match[1];
+    }
+  }
+  return undefined;
 }
 
 function extractTitle(body: string, path: string | null, line: number | null): string {
@@ -133,6 +158,7 @@ export function normalizeSourceryReviewer(input: NormalizerInput): ReviewerExecu
   const evaluatedCommitSha = checkRun?.commitSha ?? reviews[reviews.length - 1]?.commitSha ?? null;
 
   const isFresh = evaluatedCommitSha === headSha;
+  const repoOwner = getRepositoryOwner(input.repository);
 
   const findings: NormalizedFinding[] = [];
   for (const thread of threads) {
@@ -142,15 +168,20 @@ export function normalizeSourceryReviewer(input: NormalizerInput): ReviewerExecu
     }
 
     const severity = parseSeverity(firstComment.body);
-    const acknowledgedSha = parseAcknowledgedCommitSha(firstComment.body);
+    const acknowledgedSha = parseAcknowledgedCommitSha(thread.comments, repoOwner);
     const knownCommitShas = new Set(
       [input.headSha, ...(input.ancestorCommitShas ?? [])].map((sha) => sha.toLowerCase()),
     );
     const matchingCommitShas = acknowledgedSha
       ? [...knownCommitShas].filter((sha) => sha.startsWith(acknowledgedSha.toLowerCase()))
       : [];
-    const isAcknowledgedInAncestry = !acknowledgedSha || matchingCommitShas.length === 1;
-    const isResolved = thread.isResolved && isAcknowledgedInAncestry;
+    const isMaintainerResolver = Boolean(
+      repoOwner &&
+        thread.resolvedByLogin &&
+        thread.resolvedByLogin.trim().toLowerCase() === repoOwner,
+    );
+    const isAcknowledgedInAncestry = Boolean(acknowledgedSha && matchingCommitShas.length === 1);
+    const isResolved = thread.isResolved && (isMaintainerResolver || isAcknowledgedInAncestry);
     const isBlocking = !isResolved && (severity === "HIGH" || severity === "MEDIUM");
     const lineRange = resolveThreadLineRange(thread);
 

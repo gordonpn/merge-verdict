@@ -304,7 +304,7 @@ describe("normalizeSourceryReviewer", () => {
     expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
   });
 
-  it("rejects maintainer resolution when acknowledged sha is not in ancestry", () => {
+  it("accepts maintainer resolution even when acknowledged sha is not in ancestry", () => {
     const checkRuns: GitHubCheckRun[] = [
       {
         id: 14,
@@ -357,12 +357,13 @@ describe("normalizeSourceryReviewer", () => {
 
     expect(result.status).toBe("COMPLETED");
     expect(result.isFresh).toBe(true);
-    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.verdict).toBe("APPROVE");
     expect(result.findings).toHaveLength(1);
 
     const [f1] = result.findings;
-    expect(f1?.isResolved).toBe(false);
-    expect(f1?.isBlocking).toBe(true);
+    expect(f1?.isResolved).toBe(true);
+    expect(f1?.isBlocking).toBe(false);
+    expect(f1?.resolvedBy).toBe("gordonpn");
   });
 
   it("accepts resolved thread when resolvedByLogin is a human maintainer without acknowledged sha", () => {
@@ -486,6 +487,127 @@ describe("normalizeSourceryReviewer", () => {
     expect(f1?.isResolved).toBe(false);
     expect(f1?.isBlocking).toBe(true);
     expect(f1?.resolvedBy).toBe("fork-contributor");
+  });
+
+  it("rejects non-maintainer human resolution without acknowledged sha", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 14,
+        name: "Sourcery review",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const reviewThreads: GitHubReviewThread[] = [
+      {
+        id: "thread_untrusted_no_sha",
+        isResolved: true,
+        resolvedByLogin: "fork-contributor",
+        isOutdated: false,
+        path: "src/utils.ts",
+        line: 12,
+        originalLine: 12,
+        comments: [
+          {
+            id: "c_untrusted_no_sha",
+            authorLogin: "sourcery-ai[bot]",
+            body: "Previous defaults carry over\n\nHigh · Previous defaults carry over",
+            bodyDigest: "d_untrusted_no_sha",
+            path: "src/utils.ts",
+            line: 12,
+            originalLine: 12,
+            commitSha: headSha,
+            createdAt: "2026-10-01T10:00:00Z",
+            updatedAt: "2026-10-01T10:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "gordonpn/merge-verdict",
+      ancestorCommitShas: [],
+      checkRuns,
+      reviewThreads,
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(1);
+
+    const [f1] = result.findings;
+    expect(f1?.isResolved).toBe(false);
+    expect(f1?.isBlocking).toBe(true);
+    expect(f1?.resolvedBy).toBe("fork-contributor");
+  });
+
+  it("rejects bot resolution without acknowledged sha", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 14,
+        name: "Sourcery review",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const reviewThreads: GitHubReviewThread[] = [
+      {
+        id: "thread_bot_no_sha",
+        isResolved: true,
+        resolvedByLogin: "sourcery-ai[bot]",
+        isOutdated: false,
+        path: "src/utils.ts",
+        line: 12,
+        originalLine: 12,
+        comments: [
+          {
+            id: "c_bot_no_sha",
+            authorLogin: "sourcery-ai[bot]",
+            body: "Previous defaults carry over\n\nHigh · Previous defaults carry over",
+            bodyDigest: "d_bot_no_sha",
+            path: "src/utils.ts",
+            line: 12,
+            originalLine: 12,
+            commitSha: headSha,
+            createdAt: "2026-10-01T10:00:00Z",
+            updatedAt: "2026-10-01T10:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "gordonpn/merge-verdict",
+      ancestorCommitShas: [],
+      checkRuns,
+      reviewThreads,
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(1);
+
+    const [f1] = result.findings;
+    expect(f1?.isResolved).toBe(false);
+    expect(f1?.isBlocking).toBe(true);
   });
 
   it("rejects maintainer human resolution when repository is undefined or missing", () => {
