@@ -398,6 +398,13 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored ${eventName} event authored by "${commentLogin}".`,
       };
     }
+    // Non-collaborator comments are excluded from triggering automated evaluation.
+    if (!senderRecord || !isCollaborator) {
+      return {
+        skipped: true,
+        reason: `Ignored ${eventName} event from non-collaborator "${senderLogin}".`,
+      };
+    }
     if (
       isBotLogin(actor) ||
       isBotLogin(senderLogin) ||
@@ -406,13 +413,6 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       return {
         skipped: true,
         reason: `Ignored ${eventName} event triggered by bot actor "${actor}".`,
-      };
-    }
-    // Non-collaborator comments are excluded from triggering automated evaluation.
-    if (!senderRecord || !isCollaborator) {
-      return {
-        skipped: true,
-        reason: `Ignored ${eventName} event from non-collaborator "${senderLogin}".`,
       };
     }
   }
@@ -524,6 +524,23 @@ export function extractPullRequestNumber(
   const issue = asRecord(payload.issue);
   if (issue && asRecord(issue.pull_request) !== null && issue.number !== undefined) {
     return parsePositiveSafeInteger(issue.number);
+  }
+
+  const checkRun = asRecord(payload.check_run);
+  const workflowRun = asRecord(payload.workflow_run);
+  const checkRunPrs = Array.isArray(checkRun?.pull_requests) ? checkRun.pull_requests : null;
+  const workflowRunPrs = Array.isArray(workflowRun?.pull_requests)
+    ? workflowRun.pull_requests
+    : null;
+  if ((checkRunPrs && checkRunPrs.length > 1) || (workflowRunPrs && workflowRunPrs.length > 1)) {
+    return null;
+  }
+  if (checkRunPrs && workflowRunPrs && checkRunPrs.length === 1 && workflowRunPrs.length === 1) {
+    const checkPrNum = asRecord(checkRunPrs[0])?.number;
+    const wfPrNum = asRecord(workflowRunPrs[0])?.number;
+    if (checkPrNum !== wfPrNum) {
+      return null;
+    }
   }
 
   // Evaluates check_run before workflow_run because check_run payloads carry direct check associations.
