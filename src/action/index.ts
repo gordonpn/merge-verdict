@@ -311,7 +311,11 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   }
 
   if (eventName === "pull_request_review") {
-    const reviewLogin = getNestedString(asRecord(payload?.review), "user", "login");
+    const reviewRecord = asRecord(payload?.review);
+    const reviewUser = asRecord(reviewRecord?.user);
+    const reviewUserType =
+      typeof reviewUser?.type === "string" ? reviewUser.type.trim().toLowerCase() : "";
+    const reviewLogin = getNestedString(reviewRecord, "user", "login");
     // Invariant: Self-bots (merge-verdict, github-actions, dependabot) are unconditionally excluded.
     if (isSelfBotLogin(reviewLogin)) {
       return {
@@ -320,14 +324,18 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       };
     }
     // Only registered automated reviewers are permitted to trigger verification so unlisted bots cannot cause re-evaluations.
-    const isBot = isBotLogin(reviewLogin);
+    const isBot = isBotLogin(reviewLogin) || reviewUserType === "bot";
     if (isBot && !ALLOWED_REVIEWER_BOTS.has(reviewLogin.toLowerCase())) {
       return {
         skipped: true,
         reason: `Ignored pull_request_review event authored by unlisted bot "${reviewLogin}".`,
       };
     }
-    if (actor.length > 0 && isBotLogin(actor) && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase())) {
+    const senderRecord = asRecord(payload?.sender);
+    const senderType =
+      typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
+    const isActorBot = isBotLogin(actor) || senderType === "bot";
+    if (isActorBot && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase())) {
       return {
         skipped: true,
         reason: `Ignored pull_request_review event triggered by unlisted bot actor "${actor}".`,
@@ -379,6 +387,13 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       return {
         skipped: true,
         reason: `Ignored ${eventName} event triggered by bot actor "${actor}".`,
+      };
+    }
+    // Non-collaborator comments are excluded from triggering automated evaluation.
+    if (senderRecord && !isCollaborator) {
+      return {
+        skipped: true,
+        reason: `Ignored ${eventName} event from non-collaborator "${senderLogin}".`,
       };
     }
   }

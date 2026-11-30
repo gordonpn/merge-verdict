@@ -630,6 +630,16 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "evil-app",
+        payload: {
+          review: { user: { login: "evil-app", type: "Bot" } },
+        },
+      }).skipped,
+    ).toBe(true);
   });
 
   it("skips issue_comment events authored by Merge Verdict or GitHub Actions bots", () => {
@@ -816,10 +826,12 @@ describe("isSelfTriggeredEvent loop prevention", () => {
 
     expect(
       isSelfTriggeredEvent({
-        eventName: "pull_request_review",
-        actor: "unlisted-bot[bot]",
+        eventName: "issue_comment",
+        actor: "stranger",
         payload: {
-          review: { user: { login: "unlisted-bot[bot]" } },
+          action: "created",
+          sender: { login: "stranger", type: "User", author_association: "NONE" },
+          comment: { user: { login: "stranger" }, author_association: "NONE" },
         },
       }).skipped,
     ).toBe(true);
