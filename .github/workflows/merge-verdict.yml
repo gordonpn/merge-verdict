@@ -33,8 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
-      # Mirrors jobs.evaluate.if and extractPullRequestNumber by requiring pull_requests[1] == null
-      # so multi-PR or empty-PR runs do not occupy single-PR serialization slots and fall back safely to github.run_id.
+      # Explicitly guards pull_requests != null and pull_requests[0] != null before dereferencing .number,
+      # and mirrors jobs.evaluate.if by requiring pull_requests[1] == null so multi-PR runs safely fall back to github.run_id.
       group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number) || (github.event.check_run.pull_requests != null && github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null && github.event.check_run.pull_requests[0].number) || (github.event.workflow_run.pull_requests != null && github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null && github.event.workflow_run.pull_requests[0].number) || github.run_id }}
       cancel-in-progress: false
     if: |
