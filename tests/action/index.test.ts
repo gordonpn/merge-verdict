@@ -417,7 +417,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "issue_comment",
         actor: "gordonpn",
         payload: {
-          action: "edited",
+          action: "deleted",
           sender: {
             login: "gordonpn",
             type: "User",
@@ -430,6 +430,25 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: {
+            login: "gordonpn",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
 
     expect(
       isSelfTriggeredEvent({
@@ -520,7 +539,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "pull_request_review_comment",
         actor: "gordonpn",
         payload: {
-          action: "edited",
+          action: "deleted",
           sender: {
             login: "gordonpn",
             type: "User",
@@ -539,7 +558,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     ).toBe(false);
   });
 
-  it.each(["merge-verdict[bot]", "github-actions[bot]"])(
+  it.each(["merge-verdict[bot]", "github-actions[bot]", "dependabot[bot]"])(
     "skips events triggered by %s",
     (botActor) => {
       const result = isSelfTriggeredEvent({
@@ -612,7 +631,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "issue_comment",
         actor: "gordonpn",
         payload: {
-          action: "edited",
+          action: "deleted",
           sender: {
             login: "gordonpn",
             type: "User",
@@ -625,6 +644,25 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: {
+            login: "gordonpn",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
 
     expect(
       isSelfTriggeredEvent({
@@ -922,66 +960,108 @@ describe("runAction end-to-end orchestration", () => {
     );
   });
 
-  it.each(["edited", "deleted"])(
-    "refreshes a fork PR after a human %s a bot conversation comment with only a PR link",
-    async (action) => {
-      const fixture = createPullRequestFixture({ isFork: true });
-      const collectPullRequest = vi.fn().mockResolvedValue(fixture);
-      const checks = createChecksFixture();
-      writeFileSync(
-        eventFile,
-        JSON.stringify({
-          action,
-          repository: { full_name: fixture.repository },
-          issue: {
-            number: fixture.pullRequestNumber,
-            pull_request: {
-              url: "https://api.github.com/repos/gordonpn/merge-verdict/pulls/42",
-              html_url: "https://github.com/gordonpn/merge-verdict/pull/42",
-            },
+  it("refreshes a fork PR after a human deletes a bot conversation comment with only a PR link", async () => {
+    const action = "deleted";
+    const fixture = createPullRequestFixture({ isFork: true });
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action,
+        repository: { full_name: fixture.repository },
+        issue: {
+          number: fixture.pullRequestNumber,
+          pull_request: {
+            url: "https://api.github.com/repos/gordonpn/merge-verdict/pulls/42",
+            html_url: "https://github.com/gordonpn/merge-verdict/pull/42",
           },
-          sender: {
-            login: "maintainer",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
-          comment: {
-            user: { login: "github-actions[bot]" },
-            author_association: "COLLABORATOR",
-          },
-        }),
-      );
+        },
+        sender: {
+          login: "maintainer",
+          type: "User",
+          author_association: "COLLABORATOR",
+        },
+        comment: {
+          user: { login: "github-actions[bot]" },
+          author_association: "COLLABORATOR",
+        },
+      }),
+    );
 
-      const result = await runAction({
-        env: baseEnv({
-          GITHUB_EVENT_NAME: "issue_comment",
-          GITHUB_ACTOR: "maintainer",
-          GITHUB_SHA: fixture.baseSha,
-        }),
-        collector: { collectPullRequest },
-        checksClient: checks.client,
-        codeEvidenceSatisfied: true,
-      });
+    const result = await runAction({
+      env: baseEnv({
+        GITHUB_EVENT_NAME: "issue_comment",
+        GITHUB_ACTOR: "maintainer",
+        GITHUB_SHA: fixture.baseSha,
+      }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
 
-      expect(result.verdict).toBe("PASS");
-      expect(result.headSha).toBe(fixture.headSha);
-      expect(result.snapshot?.baseSha).toBe(fixture.baseSha);
-      expect(collectPullRequest).toHaveBeenCalledWith({
-        owner: "gordonpn",
-        repo: "merge-verdict",
-        pullRequestNumber: fixture.pullRequestNumber,
-        configPath: ".github/merge-verdict.yml",
-      });
-      expect(checks.client.getHeadSha).toHaveBeenCalledWith({
-        owner: "gordonpn",
-        repo: "merge-verdict",
-        pullNumber: fixture.pullRequestNumber,
-      });
-      expect(checks.createCheckRun).toHaveBeenCalledWith(
-        expect.objectContaining({ headSha: fixture.headSha, conclusion: "success" }),
-      );
-    },
-  );
+    expect(result.verdict).toBe("PASS");
+    expect(result.headSha).toBe(fixture.headSha);
+    expect(result.snapshot?.baseSha).toBe(fixture.baseSha);
+    expect(collectPullRequest).toHaveBeenCalledWith({
+      owner: "gordonpn",
+      repo: "merge-verdict",
+      pullRequestNumber: fixture.pullRequestNumber,
+      configPath: ".github/merge-verdict.yml",
+    });
+    expect(checks.client.getHeadSha).toHaveBeenCalledWith({
+      owner: "gordonpn",
+      repo: "merge-verdict",
+      pullNumber: fixture.pullRequestNumber,
+    });
+    expect(checks.createCheckRun).toHaveBeenCalledWith(
+      expect.objectContaining({ headSha: fixture.headSha, conclusion: "success" }),
+    );
+  });
+
+  it("skips human edits to bot comments to prevent evidence alteration", async () => {
+    const fixture = createPullRequestFixture({ isFork: true });
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action: "edited",
+        repository: { full_name: fixture.repository },
+        issue: {
+          number: fixture.pullRequestNumber,
+          pull_request: {
+            url: "https://api.github.com/repos/gordonpn/merge-verdict/pulls/42",
+            html_url: "https://github.com/gordonpn/merge-verdict/pull/42",
+          },
+        },
+        sender: {
+          login: "maintainer",
+          type: "User",
+          author_association: "COLLABORATOR",
+        },
+        comment: {
+          user: { login: "github-actions[bot]" },
+          author_association: "COLLABORATOR",
+        },
+      }),
+    );
+
+    const result = await runAction({
+      env: baseEnv({
+        GITHUB_EVENT_NAME: "issue_comment",
+        GITHUB_ACTOR: "maintainer",
+        GITHUB_SHA: fixture.baseSha,
+      }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
+
+    expect(result.skipped).toBe(true);
+    expect(result.verdict).toBe("SKIPPED_SELF_EVENT");
+    expect(collectPullRequest).not.toHaveBeenCalled();
+  });
 
   it.each(["neutral", "skipped"] as const)(
     "permits a protected policy's explicit %s check conclusion",

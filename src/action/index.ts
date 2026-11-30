@@ -27,7 +27,11 @@ import { type ChecksReport, formatChecksReport } from "../publisher/checks-forma
 /**
  * Bot identities that Merge Verdict ignores to prevent self-triggering loops.
  */
-export const SELF_BOT_ACTORS = ["merge-verdict[bot]", "github-actions[bot]"] as const;
+export const SELF_BOT_ACTORS = [
+  "merge-verdict[bot]",
+  "github-actions[bot]",
+  "dependabot[bot]",
+] as const;
 
 /**
  * Well-known plain-login bots without [bot] suffix that are excluded from interactive events.
@@ -246,7 +250,8 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const checkName = typeof checkRun?.name === "string" ? checkRun.name.trim() : "";
     const normalizedCheckName = checkName.toLowerCase();
     // Normalize app slug to lowercase to mirror the workflow if gate check.
-    const appSlug = getNestedString(checkRun, "app", "slug").toLowerCase();
+    const rawAppSlug = getNestedString(checkRun, "app", "slug");
+    const appSlug = rawAppSlug.toLowerCase();
     const isExactSelfCheck =
       normalizedCheckName === "merge-verdict" ||
       normalizedCheckName === "runner / merge-verdict" ||
@@ -257,7 +262,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored check_run event for self check "${checkName}".`,
       };
     }
-    if (appSlug === "github-actions") {
+    if (appSlug === "github-actions" || rawAppSlug === "GitHub-Actions") {
       // shortcut: ignores github-actions check runs to avoid duplicate evaluations, relying on workflow_run for Actions completions
       return {
         skipped: true,
@@ -320,12 +325,11 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       !isBotLogin(senderLogin) &&
       senderType === "user" &&
       isCollaborator;
-    // Human edits or deletions of publisher bot comments (isSelfBotLogin) refresh both same-repo
+    // Human deletions of publisher bot comments (isSelfBotLogin) refresh both same-repo
     // and fork PRs through trusted default-branch runner code and API-collected base policy.
-    // Evidence integrity is protected because the collector validates cryptographic body digests
-    // against trusted provenance check runs (see src/collector/pr-agent-provenance.ts); edited
-    // comment bodies that fail digest verification are rejected as reviewer evidence.
-    const isHumanRefresh = (action === "edited" || action === "deleted") && isHumanActor;
+    // Bot-comment edits are excluded from auto-refresh to eliminate evidence injection and amplification
+    // surfaces (see src/collector/pr-agent-provenance.ts); maintainers can delete the comment or use workflow_dispatch.
+    const isHumanRefresh = action === "deleted" && isHumanActor;
     if (isSelfBotLogin(commentLogin) && !isHumanRefresh) {
       return {
         skipped: true,

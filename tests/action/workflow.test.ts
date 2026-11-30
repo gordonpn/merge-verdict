@@ -147,8 +147,13 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).not.toContain("head.repo.full_name == github.repository");
     expect(evaluateIf).toContain("github.event_name == 'workflow_run'");
     expect(evaluateIf).toContain("github.event_name == 'check_run'");
+    expect(evaluateIf).toContain("github.event.check_run.name != 'merge-verdict'");
+    expect(evaluateIf).toContain("github.event.check_run.name != 'runner / merge-verdict'");
     expect(evaluateIf).toContain("github.event.check_run.app.slug != 'github-actions'");
     expect(evaluateIf).toContain("github.event.check_run.app.slug != 'GitHub-Actions'");
+    expect(evaluateIf).toContain("github.actor != 'merge-verdict[bot]'");
+    expect(evaluateIf).toContain("github.actor != 'github-actions[bot]'");
+    expect(evaluateIf).toContain("github.actor != 'dependabot[bot]'");
     expect(evaluateIf).toContain("github.event.pull_request.number != null");
 
     const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
