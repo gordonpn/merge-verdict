@@ -278,7 +278,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored check_run event for self check "${checkName}".`,
       };
     }
-    if (appSlug === "github-actions" || rawAppSlug === "GitHub-Actions") {
+    if (appSlug === "github-actions") {
       // shortcut: ignores github-actions check runs to avoid duplicate evaluations, relying on workflow_run for Actions completions
       return {
         skipped: true,
