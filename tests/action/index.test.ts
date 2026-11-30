@@ -521,7 +521,11 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "edited",
-          sender: { login: "gordonpn", type: "User" },
+          sender: {
+            login: "gordonpn",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
           comment: {
             user: { login: "github-actions[bot]" },
             author_association: "COLLABORATOR",
@@ -609,7 +613,11 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "edited",
-          sender: { login: "gordonpn", type: "User" },
+          sender: {
+            login: "gordonpn",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
           comment: {
             user: { login: "github-actions[bot]" },
             author_association: "COLLABORATOR",
@@ -624,7 +632,11 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "deleted",
-          sender: { login: "gordonpn", type: "User" },
+          sender: {
+            login: "gordonpn",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
           comment: {
             user: { login: "github-actions[bot]" },
             author_association: "COLLABORATOR",
@@ -693,6 +705,18 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(true);
+  });
+
+  it("does not skip third-party checks whose name happens to match a generic non-merge-verdict required check name", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      requiredCheckName: "ci",
+      payload: {
+        check_run: { name: "ci" },
+      },
+    });
+    expect(result.skipped).toBe(false);
   });
 
   it("skips check_run events for the merge-verdict check run", () => {

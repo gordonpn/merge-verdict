@@ -221,12 +221,11 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const checkName = typeof checkRun?.name === "string" ? checkRun.name.trim() : "";
     const normalizedCheckName = checkName.toLowerCase();
     const appSlug = getNestedString(checkRun, "app", "slug").toLowerCase();
-    if (
-      normalizedCheckName === requiredCheckName ||
+    const isExactSelfCheck =
       normalizedCheckName === "merge-verdict" ||
       normalizedCheckName === "runner / merge-verdict" ||
-      appSlug === "github-actions"
-    ) {
+      (normalizedCheckName === requiredCheckName && requiredCheckName.startsWith("merge-verdict"));
+    if (isExactSelfCheck || appSlug === "github-actions") {
       return {
         skipped: true,
         reason: `Ignored check_run event for "${checkName}". Actions workflows refresh via workflow_run.`,
@@ -266,9 +265,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const senderAssociation =
       typeof senderRecord?.author_association === "string"
         ? senderRecord.author_association.trim().toUpperCase()
-        : typeof commentRecord?.author_association === "string"
-          ? commentRecord.author_association.trim().toUpperCase()
-          : "";
+        : "";
     const isCollaborator =
       (senderAssociation === "OWNER" ||
         senderAssociation === "MEMBER" ||

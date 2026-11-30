@@ -80,13 +80,22 @@ describe("automatic verdict workflow routing", () => {
       };
     };
 
-    const checkoutStep = workflow.jobs?.evaluate?.steps?.find((step) =>
+    const checkoutSteps = (workflow.jobs?.evaluate?.steps ?? []).filter((step) =>
       step.uses?.startsWith("actions/checkout"),
     );
+    expect(checkoutSteps.length).toBe(1);
+    const checkoutStep = checkoutSteps[0];
     expect(checkoutStep).toBeDefined();
     expect(checkoutStep?.with?.ref).toBe(
       ["$", "{{ github.event.repository.default_branch }}"].join(""),
     );
+
+    for (const step of workflow.jobs?.evaluate?.steps ?? []) {
+      const stepRef = step.with?.ref;
+      if (typeof stepRef === "string") {
+        expect(stepRef).not.toContain("github.event.pull_request.head");
+      }
+    }
   });
 
   it("configures event triggers and review gates without fork exclusion", () => {
