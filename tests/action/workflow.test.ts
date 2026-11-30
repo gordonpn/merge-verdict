@@ -126,5 +126,10 @@ describe("automatic verdict workflow routing", () => {
 
     const evaluateIf = workflow.jobs?.evaluate?.if ?? "";
     expect(evaluateIf).not.toContain("head.repo.full_name == github.repository");
+    expect(evaluateIf).toContain("github.event_name == 'workflow_run'");
+    expect(evaluateIf).toContain("github.event_name == 'check_run'");
+
+    const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
+    expect(rawWorkflow).not.toContain("github.run_id");
   });
 });

@@ -71,17 +71,18 @@ Because Merge Verdict publishes status checks, check runs, and PR review submiss
 
 **Mandatory Guard Rules**:
 
-1. **Actor Filtering**: Workflows must ignore events authored by the bot identity:
+1. **Actor Filtering**: Workflows ignore bot actors on interactive events, while allowing workflow and check completion triggers to evaluate:
 
    ```yaml
    if: |
-     github.actor != 'merge-verdict[bot]' &&
-     github.actor != 'github-actions[bot]' &&
-     github.actor != 'dependabot[bot]'
+     (github.event_name == 'workflow_run' || github.event_name == 'check_run' ||
+       (github.actor != 'merge-verdict[bot]' &&
+        github.actor != 'github-actions[bot]' &&
+        github.actor != 'dependabot[bot]'))
    ```
 2. **Review Self-Exclusion**: When processing review events (`pull_request_review`), the engine checks `review.user.login`. If the review was authored by the active Merge Verdict bot identity, processing terminates immediately with exit code 0.
-3. **Status Check Name Exclusion**: When responding to `check_run` events, the engine ignores check runs named `merge-verdict` or `runner / merge-verdict`, and the workflow gates out `github-actions` `check_run` completions so `workflow_run.workflows` (`ci`, `coverage`, `CodeQL`, `DeepSeek Review`, `PR-Agent`) acts as the authoritative allow-list for Actions workflows without self-triggering or duplicate runs. The `CodeQL` entry uses the registered default-setup workflow name, but completion refresh from GitHub dynamic default setup still requires live validation in #74; use manual dispatch when needed. The retained inactive advanced customization workflow is named `codeql` and requires an allow-list update if activated. Adding a new Actions workflow that should refresh verdicts requires adding its workflow name to `on.workflow_run.workflows` in `.github/workflows/merge-verdict.yml`.
-4. **Comment Self-Exclusion and Human Refreshes**: When processing conversation or inline comment events (`issue_comment`, `pull_request_review_comment`), the engine skips events where the comment was authored by a self-bot identity (`isSelfBotLogin`), unless a human actor (`isHumanActor`, requiring non-bot actor and `sender.type === 'User'`) edited or deleted the comment (`isHumanRefresh`). This allows maintainers to manually refresh verdicts by editing or removing publisher bot comments while preventing automated bot comment loops.
+3. **Status Check Name Exclusion**: When responding to `check_run` events, both the engine and workflow ignore check runs named `merge-verdict` or `runner / merge-verdict` as well as any check run from `github-actions` (`app.slug == 'github-actions'`), so `workflow_run.workflows` (`ci`, `coverage`, `CodeQL`, `DeepSeek Review`, `PR-Agent`) acts as the single authoritative allow-list for Actions workflows without self-triggering or duplicate runs. The `CodeQL` entry uses the registered default-setup workflow name, but completion refresh from GitHub dynamic default setup still requires live validation in #74; use manual dispatch when needed. The retained inactive advanced customization workflow is named `codeql` and requires an allow-list update if activated. Adding a new Actions workflow that should refresh verdicts requires adding its workflow name to `on.workflow_run.workflows` in `.github/workflows/merge-verdict.yml`.
+4. **Comment Self-Exclusion and Human Refreshes**: When processing conversation or inline comment events (`issue_comment`, `pull_request_review_comment`), the engine skips events where the comment was authored by a self-bot identity (`isSelfBotLogin`), unless a human collaborator (`isHumanActor`, requiring non-bot actor, `sender.type === 'User'`, and collaborator association) edited or deleted the comment (`isHumanRefresh`). This allows maintainers to manually refresh verdicts by editing or removing publisher bot comments while preventing automated bot comment loops.
 
 ## 3. Snapshot Consistency and Race Condition Handling
 

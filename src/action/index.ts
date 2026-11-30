@@ -220,14 +220,16 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const checkRun = asRecord(payload?.check_run);
     const checkName = typeof checkRun?.name === "string" ? checkRun.name.trim() : "";
     const normalizedCheckName = checkName.toLowerCase();
+    const appSlug = getNestedString(checkRun, "app", "slug").toLowerCase();
     if (
       normalizedCheckName === requiredCheckName ||
       normalizedCheckName === "merge-verdict" ||
-      normalizedCheckName === "runner / merge-verdict"
+      normalizedCheckName === "runner / merge-verdict" ||
+      appSlug === "github-actions"
     ) {
       return {
         skipped: true,
-        reason: `Ignored check_run event for self check "${checkName}".`,
+        reason: `Ignored check_run event for "${checkName}". Actions workflows refresh via workflow_run.`,
       };
     }
   }
@@ -255,15 +257,26 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
 
   if (eventName === "issue_comment" || eventName === "pull_request_review_comment") {
     const action = typeof payload?.action === "string" ? payload.action.trim().toLowerCase() : "";
-    const commentLogin = getNestedString(asRecord(payload?.comment), "user", "login");
+    const commentRecord = asRecord(payload?.comment);
+    const commentLogin = getNestedString(commentRecord, "user", "login");
     const senderLogin = getNestedString(payload, "sender", "login");
     const senderType = getNestedString(payload, "sender", "type").toLowerCase();
+    const authorAssociation =
+      typeof commentRecord?.author_association === "string"
+        ? commentRecord.author_association.trim().toUpperCase()
+        : "";
+    const isCollaborator =
+      authorAssociation.length === 0 ||
+      authorAssociation === "OWNER" ||
+      authorAssociation === "MEMBER" ||
+      authorAssociation === "COLLABORATOR";
     const isHumanActor =
       actor.length > 0 &&
       !isBotLogin(actor) &&
       senderLogin.length > 0 &&
       !isBotLogin(senderLogin) &&
-      senderType === "user";
+      senderType === "user" &&
+      isCollaborator;
     // Human edits or deletions of publisher bot comments refresh both same-repo and fork PRs
     // through trusted default-branch runner code and API-collected base policy.
     const isHumanRefresh = (action === "edited" || action === "deleted") && isHumanActor;

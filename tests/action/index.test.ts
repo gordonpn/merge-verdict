@@ -441,6 +441,21 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(
       isSelfTriggeredEvent({
         eventName: "issue_comment",
+        actor: "stranger",
+        payload: {
+          action: "edited",
+          sender: { login: "stranger", type: "User" },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "CONTRIBUTOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
         actor: "gordonpn",
         payload: {
           action: "deleted",
@@ -641,6 +656,21 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     });
     expect(runnerCheckResult.skipped).toBe(true);
     expect(runnerCheckResult.reason).toContain("runner / merge-verdict");
+  });
+
+  it("skips check_run events from the github-actions app to avoid duplicate workflow_run refreshes", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      payload: {
+        check_run: {
+          name: "ci / test",
+          app: { slug: "github-actions" },
+        },
+      },
+    });
+    expect(result.skipped).toBe(true);
+    expect(result.reason).toContain("Actions workflows refresh via workflow_run");
   });
 
   it("skips workflow_run events for merge-verdict while allowing parent CI workflows", () => {
