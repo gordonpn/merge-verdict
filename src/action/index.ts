@@ -289,12 +289,16 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored workflow_run event for "${workflowName}". Actions workflows must be allowlisted.`,
       };
     }
+    // Allowlisted Actions workflows trigger Checks API re-collection.
+    // Child check runs must be independently observed via the GitHub Checks API before emitting PASS.
+    // Synthetic check runs are never fabricated, and parent workflow errors are not injected into policy inputs.
   }
 
   if (eventName === "pull_request_review") {
     const reviewLogin = getNestedString(asRecord(payload?.review), "user", "login");
-    // Only self-bots are excluded here. Third-party bot reviews (e.g. CodeRabbit, PR-Agent,
-    // DeepSeek) are intentionally permitted to trigger evaluation so new reviews refresh verdicts.
+    // Invariant: Only self-bots (merge-verdict, github-actions, dependabot) are excluded here.
+    // Third-party bot reviews (e.g. CodeRabbit, PR-Agent, DeepSeek) are intentionally permitted
+    // to trigger evaluation so newly completed automated reviews refresh the verdict.
     if (isSelfBotLogin(reviewLogin)) {
       return {
         skipped: true,
@@ -331,8 +335,9 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     // and fork PRs through trusted default-branch runner code and API-collected base policy.
     // Bot-comment edits are excluded from auto-refresh to eliminate evidence injection and amplification
     // surfaces (see src/collector/pr-agent-provenance.ts); maintainers can delete the comment or use workflow_dispatch.
-    const isHumanRefresh = action === "deleted" && isHumanActor;
-    if (isSelfBotLogin(commentLogin) && !isHumanRefresh) {
+    const isTargetBotComment = isSelfBotLogin(commentLogin);
+    const isHumanRefresh = isTargetBotComment && action === "deleted" && isHumanActor;
+    if (isTargetBotComment && !isHumanRefresh) {
       return {
         skipped: true,
         reason: `Ignored ${eventName} event authored by "${commentLogin}".`,

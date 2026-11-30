@@ -528,8 +528,15 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "deleted",
-          sender: { login: "gordonpn", type: "User" },
-          comment: {},
+          sender: {
+            login: "gordonpn",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
         },
       }).skipped,
     ).toBe(false);

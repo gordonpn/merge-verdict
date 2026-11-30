@@ -106,6 +106,31 @@ describe("automatic verdict workflow routing", () => {
         expect(stepRef).not.toContain("github.event.pull_request.head");
       }
     }
+
+    const assertStep = (workflow.jobs?.evaluate?.steps ?? []).find(
+      (step) => step.name === "Assert trusted default branch checkout",
+    );
+    expect(assertStep).toBeDefined();
+  });
+
+  it("verifies producer workflow files declare names matching on.workflow_run.workflows with exact casing", () => {
+    const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
+    const workflow = parse(rawWorkflow) as WorkflowDefinition;
+    const declaredWorkflows = workflow.on?.workflow_run?.workflows ?? [];
+    const producerFiles = [
+      "ci.yml",
+      "coverage.yml",
+      "codeql.yml",
+      "deepseek-review.yml",
+      "pr-agent.yml",
+    ];
+    const producerNames = producerFiles.map((file) => {
+      const parsed = parse(readFileSync(`${workflowDirectory}/${file}`, "utf8")) as {
+        name?: string;
+      };
+      return parsed.name;
+    });
+    expect(new Set(producerNames)).toEqual(new Set(declaredWorkflows));
   });
 
   it("configures event triggers and review gates without fork exclusion", () => {
