@@ -131,7 +131,6 @@ describe("automatic verdict workflow routing", () => {
       "synchronize",
       "reopened",
       "ready_for_review",
-      "edited",
     ]);
     expect(workflow.on?.pull_request_review?.types).toEqual(["submitted", "edited", "dismissed"]);
     expect(workflow.on?.pull_request_review_comment?.types).toEqual([
