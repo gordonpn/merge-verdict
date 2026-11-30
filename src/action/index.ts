@@ -304,13 +304,13 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       getNestedString(payload, "repository", "full_name") ||
       getNestedString(workflowRun, "repository", "full_name");
     if (
-      headRepoFullName.length > 0 &&
-      repoFullName.length > 0 &&
+      headRepoFullName.length === 0 ||
+      repoFullName.length === 0 ||
       headRepoFullName.toLowerCase() !== repoFullName.toLowerCase()
     ) {
       return {
         skipped: true,
-        reason: `Ignored workflow_run event from fork repository "${headRepoFullName}". Producer workflows must originate from "${repoFullName}".`,
+        reason: `Ignored workflow_run event from untrusted or fork repository "${headRepoFullName}". Producer workflows must originate from "${repoFullName}".`,
       };
     }
     if (!ALLOWED_WORKFLOW_RUN_NAMES.has(normalizedWorkflowName)) {
@@ -409,7 +409,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       };
     }
     // Non-collaborator comments are excluded from triggering automated evaluation.
-    if (senderRecord && !isCollaborator) {
+    if (!senderRecord || !isCollaborator) {
       return {
         skipped: true,
         reason: `Ignored ${eventName} event from non-collaborator "${senderLogin}".`,

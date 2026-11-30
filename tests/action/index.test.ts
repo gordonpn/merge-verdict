@@ -675,10 +675,21 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "pull_request_review_comment",
         actor: "octocat",
         payload: {
+          sender: { login: "octocat", type: "User", author_association: "COLLABORATOR" },
           comment: { user: { login: "reviewer-human" } },
         },
       }).skipped,
     ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "octocat",
+        payload: {
+          comment: { user: { login: "reviewer-human" } },
+        },
+      }).skipped,
+    ).toBe(true);
 
     expect(
       isSelfTriggeredEvent({
@@ -972,7 +983,11 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "workflow_run",
         actor: "octocat",
         payload: {
-          workflow_run: { name },
+          repository: { full_name: "gordonpn/merge-verdict" },
+          workflow_run: {
+            name,
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+          },
         },
       });
       expect(parentCiRun.skipped).toBe(false);
@@ -982,11 +997,26 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       eventName: "workflow_run",
       actor: "octocat",
       payload: {
-        workflow_run: { name: "deploy-docs" },
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "deploy-docs",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+        },
       },
     });
     expect(unlistedRun.skipped).toBe(true);
     expect(unlistedRun.reason).toContain("Actions workflows must be allowlisted");
+
+    const missingHeadRepoRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: { name: "ci" },
+      },
+    });
+    expect(missingHeadRepoRun.skipped).toBe(true);
+    expect(missingHeadRepoRun.reason).toContain("from untrusted or fork repository");
 
     const forkRun = isSelfTriggeredEvent({
       eventName: "workflow_run",
@@ -1000,7 +1030,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       },
     });
     expect(forkRun.skipped).toBe(true);
-    expect(forkRun.reason).toContain("from fork repository");
+    expect(forkRun.reason).toContain("from untrusted or fork repository");
   });
 
   it("skips plain-login bots without [bot] suffix on interactive events", () => {
