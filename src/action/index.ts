@@ -30,6 +30,28 @@ import { type ChecksReport, formatChecksReport } from "../publisher/checks-forma
 export const SELF_BOT_ACTORS = ["merge-verdict[bot]", "github-actions[bot]"] as const;
 
 /**
+ * Well-known plain-login bots without [bot] suffix that are excluded from interactive events.
+ */
+export const KNOWN_BOT_LOGINS = new Set([
+  "dependabot",
+  "renovate",
+  "snyk-bot",
+  "codecov-commenter",
+  "greenkeeper",
+]);
+
+/**
+ * Authoritative workflow names permitted to trigger verification via workflow_run completions.
+ */
+export const ALLOWED_WORKFLOW_RUN_NAMES = new Set([
+  "ci",
+  "coverage",
+  "codeql",
+  "deepseek review",
+  "pr-agent",
+]);
+
+/**
  * Terminal verdict values emitted by the GitHub Action entry point.
  */
 export type ActionVerdict = PolicyVerdict | "SKIPPED_SELF_EVENT";
@@ -121,7 +143,9 @@ function isSelfBotLogin(login: string | undefined | null): boolean {
 
 function isBotLogin(login: string): boolean {
   const normalized = login.trim().toLowerCase();
-  return isSelfBotLogin(normalized) || normalized.endsWith("[bot]");
+  return (
+    isSelfBotLogin(normalized) || normalized.endsWith("[bot]") || KNOWN_BOT_LOGINS.has(normalized)
+  );
 }
 
 /**
@@ -236,10 +260,17 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   if (eventName === "workflow_run") {
     const workflowRun = asRecord(payload?.workflow_run);
     const workflowName = typeof workflowRun?.name === "string" ? workflowRun.name.trim() : "";
-    if (workflowName.toLowerCase() === "merge-verdict") {
+    const normalizedWorkflowName = workflowName.toLowerCase();
+    if (normalizedWorkflowName === "merge-verdict") {
       return {
         skipped: true,
         reason: `Ignored workflow_run event for self workflow "${workflowName}".`,
+      };
+    }
+    if (!ALLOWED_WORKFLOW_RUN_NAMES.has(normalizedWorkflowName)) {
+      return {
+        skipped: true,
+        reason: `Ignored workflow_run event for "${workflowName}". Actions workflows must be allowlisted.`,
       };
     }
   }

@@ -767,14 +767,48 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(selfRun.skipped).toBe(true);
     expect(selfRun.reason).toContain("merge-verdict");
 
-    const parentCiRun = isSelfTriggeredEvent({
+    for (const name of ["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]) {
+      const parentCiRun = isSelfTriggeredEvent({
+        eventName: "workflow_run",
+        actor: "octocat",
+        payload: {
+          workflow_run: { name },
+        },
+      });
+      expect(parentCiRun.skipped).toBe(false);
+    }
+
+    const unlistedRun = isSelfTriggeredEvent({
       eventName: "workflow_run",
       actor: "octocat",
       payload: {
-        workflow_run: { name: "ci" },
+        workflow_run: { name: "deploy-docs" },
       },
     });
-    expect(parentCiRun.skipped).toBe(false);
+    expect(unlistedRun.skipped).toBe(true);
+    expect(unlistedRun.reason).toContain("Actions workflows must be allowlisted");
+  });
+
+  it("skips plain-login bots without [bot] suffix on interactive events", () => {
+    for (const botLogin of [
+      "renovate",
+      "dependabot",
+      "snyk-bot",
+      "codecov-commenter",
+      "greenkeeper",
+    ]) {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "issue_comment",
+          actor: botLogin,
+          payload: {
+            action: "edited",
+            sender: { login: botLogin, type: "User", author_association: "COLLABORATOR" },
+            comment: { user: { login: "github-actions[bot]" } },
+          },
+        }).skipped,
+      ).toBe(true);
+    }
   });
 
   it("allows human-triggered workflow_dispatch and third-party check_run events", () => {
@@ -1058,6 +1092,34 @@ describe("runAction end-to-end orchestration", () => {
       );
     },
   );
+
+  it("rejects publication and marks verdict STALE when head SHA drifts before publish", async () => {
+    const checks = createChecksFixture();
+    const fixture = createPullRequestFixture();
+    const driftedSha = "b".repeat(40);
+    const driftedFixture = createPullRequestFixture({ headSha: driftedSha });
+    const collector = {
+      collectPullRequest: vi
+        .fn()
+        .mockResolvedValueOnce(fixture)
+        .mockResolvedValueOnce(driftedFixture),
+    };
+    const result = await runAction({
+      env: baseEnv(),
+      collector,
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+      now: fixedNow,
+    });
+    expect(result.verdict).toBe("STALE");
+    expect(checks.createCheckRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        headSha: fixture.headSha,
+        status: "completed",
+        conclusion: "action_required",
+      }),
+    );
+  });
 
   it("revalidates immediately before publication and updates only the owned run on repeated execution", async () => {
     const checks = createChecksFixture();
