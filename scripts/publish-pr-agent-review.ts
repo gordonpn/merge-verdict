@@ -4,6 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const EXEC_MAX_BUFFER = 32 * 1024 * 1024;
+
 interface ReviewTarget {
   readonly repository: string;
   readonly pullRequestNumber: number;
@@ -223,7 +225,7 @@ async function main(): Promise<void> {
   const currentHead = execFileSync(
     "gh",
     ["api", `repos/${repository}/pulls/${target.pullRequestNumber}`, "--jq", ".head.sha"],
-    { encoding: "utf8" },
+    { encoding: "utf8", maxBuffer: EXEC_MAX_BUFFER },
   ).trim();
   if (currentHead !== headSha) {
     throw new Error("PR head changed during review; refusing to publish obsolete evidence");
@@ -237,7 +239,7 @@ async function main(): Promise<void> {
       "--slurp",
       `repos/${repository}/issues/${target.pullRequestNumber}/comments`,
     ],
-    { encoding: "utf8" },
+    { encoding: "utf8", maxBuffer: EXEC_MAX_BUFFER },
   );
   const parsedPages: unknown = JSON.parse(rawComments);
   if (!Array.isArray(parsedPages)) {
@@ -269,7 +271,7 @@ async function main(): Promise<void> {
           "--input",
           "-",
         ],
-        { input: JSON.stringify({ body }), encoding: "utf8" },
+        { input: JSON.stringify({ body }), encoding: "utf8", maxBuffer: EXEC_MAX_BUFFER },
       );
       const receipt: unknown = JSON.parse(response);
       return receipt;

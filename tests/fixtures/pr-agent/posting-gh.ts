@@ -8,7 +8,11 @@ if (process.argv.includes("POST")) {
   }
   process.stdout.write(JSON.stringify({ id: 101, body: request.body }));
 } else if (process.argv.some((arg) => arg.includes("/comments"))) {
-  process.stdout.write(process.env.TEST_COMMENTS_JSON ?? "[]");
+  if (process.env.TEST_COMMENTS_PATH) {
+    process.stdout.write(readFileSync(process.env.TEST_COMMENTS_PATH, "utf8"));
+  } else {
+    process.stdout.write(process.env.TEST_COMMENTS_JSON ?? "[]");
+  }
 } else {
   process.stdout.write(process.env.TEST_CURRENT_HEAD ?? "");
 }
