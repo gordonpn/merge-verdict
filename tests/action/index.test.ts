@@ -597,6 +597,58 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(false);
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "deleted",
+          sender: {
+            login: "gordonpn",
+            type: "User",
+          },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "deleted",
+          sender: {
+            login: "gordonpn",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
+          comment: {
+            user: { login: "github-actions[bot]" },
+          },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "deleted",
+          sender: {
+            login: "gordonpn",
+            type: "User",
+          },
+          comment: {
+            user: { login: "github-actions[bot]" },
+          },
+        },
+      }).skipped,
+    ).toBe(true);
   });
 
   it.each(["merge-verdict[bot]", "github-actions[bot]", "dependabot[bot]"])(

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { ALLOWED_WORKFLOW_RUN_NAMES } from "../../src/action/index.js";
+import { ALLOWED_WORKFLOW_RUN_NAMES, extractPullRequestNumber } from "../../src/action/index.js";
 
 const workflowDirectory = fileURLToPath(new URL("../../.github/workflows/", import.meta.url));
 const policyPath = fileURLToPath(new URL("../../.github/merge-verdict.yml", import.meta.url));
@@ -272,5 +272,79 @@ describe("automatic verdict workflow routing", () => {
         event: { check_run: { pull_requests: [{ number: 154 }] } },
       }),
     ).toBe("merge-verdict-154");
+  });
+
+  it("maintains parity between extractPullRequestNumber and concurrency group PR resolution", () => {
+    const testCases: Array<{
+      description: string;
+      inputs?: { pull_request_number?: string | null };
+      payload: Record<string, unknown>;
+      expectedPr: number | null;
+    }> = [
+      {
+        description: "check_run with single PR",
+        payload: { check_run: { pull_requests: [{ number: 154 }] } },
+        expectedPr: 154,
+      },
+      {
+        description: "check_run with empty pull_requests",
+        payload: { check_run: { pull_requests: [] } },
+        expectedPr: null,
+      },
+      {
+        description: "check_run with multiple pull_requests",
+        payload: { check_run: { pull_requests: [{ number: 10 }, { number: 20 }] } },
+        expectedPr: null,
+      },
+      {
+        description: "workflow_run with single PR",
+        payload: { workflow_run: { name: "ci", pull_requests: [{ number: 154 }] } },
+        expectedPr: 154,
+      },
+      {
+        description: "workflow_run with unlisted workflow name",
+        payload: { workflow_run: { name: "unlisted-workflow", pull_requests: [{ number: 154 }] } },
+        expectedPr: null,
+      },
+      {
+        description: "workflow_run with empty pull_requests",
+        payload: { workflow_run: { name: "ci", pull_requests: [] } },
+        expectedPr: null,
+      },
+      {
+        description: "workflow_run with multiple pull_requests",
+        payload: { workflow_run: { name: "ci", pull_requests: [{ number: 10 }, { number: 20 }] } },
+        expectedPr: null,
+      },
+      {
+        description: "pull_request event",
+        payload: { pull_request: { number: 154 } },
+        expectedPr: 154,
+      },
+      {
+        description: "issue_comment on pull request",
+        payload: { issue: { pull_request: {}, number: 154 } },
+        expectedPr: 154,
+      },
+      {
+        description: "issue_comment on pure issue",
+        payload: { issue: { number: 154 } },
+        expectedPr: null,
+      },
+      {
+        description: "workflow_dispatch with input",
+        inputs: { pull_request_number: "154" },
+        payload: {},
+        expectedPr: 154,
+      },
+    ];
+
+    for (const testCase of testCases) {
+      const extracted = extractPullRequestNumber(
+        testCase.inputs?.pull_request_number ?? undefined,
+        testCase.payload,
+      );
+      expect(extracted, `${testCase.description} extracted PR`).toBe(testCase.expectedPr);
+    }
   });
 });

@@ -59,14 +59,12 @@ export const ALLOWED_WORKFLOW_RUN_NAMES = new Set([
 /**
  * Known automated reviewer bots permitted to trigger evaluation on pull_request_review events.
  * Stored in lower-case for case-insensitive normalization against review.user.login.
+ * Actions-based automated reviewers (such as PR-Agent or DeepSeek Review) execute under github-actions[bot]
+ * and evaluate upon workflow completion via workflow_run; they are excluded here to avoid interactive loops.
  */
 export const ALLOWED_REVIEWER_BOTS = new Set([
   "coderabbitai",
   "coderabbitai[bot]",
-  "pr-agent",
-  "pr-agent[bot]",
-  "deepseek-review",
-  "deepseek-review[bot]",
   "sourcery-ai",
   "sourcery-ai[bot]",
   "copilot-pull-request-reviewer[bot]",
@@ -377,10 +375,15 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       typeof senderRecord?.author_association === "string"
         ? senderRecord.author_association.trim().toUpperCase()
         : "";
+    const commentAssociation =
+      typeof commentRecord?.author_association === "string"
+        ? commentRecord.author_association.trim().toUpperCase()
+        : "";
+    const effectiveAssociation = senderAssociation || commentAssociation;
     const isCollaborator =
-      (senderAssociation === "OWNER" ||
-        senderAssociation === "MEMBER" ||
-        senderAssociation === "COLLABORATOR") &&
+      (effectiveAssociation === "OWNER" ||
+        effectiveAssociation === "MEMBER" ||
+        effectiveAssociation === "COLLABORATOR") &&
       senderType === "user";
     const isHumanActor =
       actor.length > 0 &&
