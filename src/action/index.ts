@@ -675,27 +675,12 @@ export function reconcileWorkflowRunChecks(
     }
   }
 
-  if (!matched) {
-    for (const checkName of associatedCheckNames) {
-      updatedCheckRuns.push({
-        id: 0,
-        name: checkName,
-        status: "completed",
-        conclusion: rawConclusion,
-        commitSha: prData.headSha,
-        detailsUrl: null,
-        appSlug: "github-actions",
-        output: { title: null, summary: null, text: null },
-        startedAt: null,
-        completedAt: null,
-      });
-    }
-  }
-
-  return {
-    ...prData,
-    checkRuns: updatedCheckRuns,
-  };
+  return matched
+    ? {
+        ...prData,
+        checkRuns: updatedCheckRuns,
+      }
+    : prData;
 }
 
 /**
@@ -936,23 +921,6 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     ...(codeEvidenceSatisfied !== undefined ? { codeEvidenceSatisfied } : {}),
   });
 
-  if (env.GITHUB_EVENT_NAME === "workflow_run") {
-    const workflowRun = asRecord(payload?.workflow_run);
-    const rawConclusion =
-      typeof workflowRun?.conclusion === "string" ? workflowRun.conclusion.trim() : null;
-    const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
-    if (
-      normalizedConclusion !== null &&
-      normalizedConclusion !== "success" &&
-      evaluation.verdict === "PASS"
-    ) {
-      evaluation = {
-        ...evaluation,
-        verdict: "FAIL",
-      };
-    }
-  }
-
   try {
     const publication = await publishCheckRun(checksClient, {
       owner: repository.owner,
@@ -972,18 +940,6 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       },
     });
     evaluation = { ...evaluation, verdict: publication.verdict };
-    if (env.GITHUB_EVENT_NAME === "workflow_run" && evaluation.verdict === "PASS") {
-      const workflowRun = asRecord(payload?.workflow_run);
-      const rawConclusion =
-        typeof workflowRun?.conclusion === "string" ? workflowRun.conclusion.trim() : null;
-      const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
-      if (normalizedConclusion !== null && normalizedConclusion !== "success") {
-        evaluation = {
-          ...evaluation,
-          verdict: "FAIL",
-        };
-      }
-    }
   } catch (error) {
     let diagnostic = formatError(error);
     try {
