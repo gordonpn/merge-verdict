@@ -981,6 +981,48 @@ describe("runAction end-to-end orchestration", () => {
     expect(result.snapshot?.checkRuns["runner / test"]?.conclusion).toBe("failure");
   });
 
+  it("fails when failing workflow_run child check is unindexed even when other passing required checks are present", async () => {
+    const fixture = createPullRequestFixture({
+      checkRuns: [
+        {
+          id: 101,
+          name: "CodeQL",
+          status: "completed",
+          conclusion: "success",
+          commitSha: "fae800c4bf2c14072460e4b2a1790f29c96385a9",
+          detailsUrl: null,
+          appSlug: "github-actions",
+          output: { title: null, summary: null, text: null },
+          startedAt: null,
+          completedAt: null,
+        },
+      ],
+    });
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action: "completed",
+        workflow_run: {
+          id: 12345,
+          name: "ci",
+          conclusion: "failure",
+          head_sha: fixture.headSha,
+          pull_requests: [{ number: fixture.pullRequestNumber }],
+        },
+      }),
+    );
+    const result = await runAction({
+      env: baseEnv({ GITHUB_EVENT_NAME: "workflow_run" }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
+    expect(result.verdict).toBe("FAIL");
+    expect(result.snapshot?.checkRuns["runner / test"]?.conclusion).toBe("failure");
+  });
+
   it("keeps in_progress check runs pending when workflow_run succeeded but child checks are incomplete", async () => {
     const fixture = createPullRequestFixture({
       checkRuns: [

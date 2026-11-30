@@ -682,6 +682,9 @@ export function reconcileWorkflowRunChecks(
   }
 
   if (!matched) {
+    // API indexing latency fallback: synthesize failing check run records for associated checks
+    // using distinct negative sentinel IDs so a failing parent workflow fails closed immediately
+    // even if other required checks have already passed.
     const runId = typeof workflowRun.id === "number" ? Math.abs(workflowRun.id) : 1;
     for (let index = 0; index < associatedCheckNames.length; index++) {
       const checkName = associatedCheckNames[index];
@@ -694,7 +697,11 @@ export function reconcileWorkflowRunChecks(
           commitSha: prData.headSha,
           detailsUrl: null,
           appSlug: "github-actions",
-          output: { title: null, summary: null, text: null },
+          output: {
+            title: `Reconciled from ${workflowName} (${rawConclusion})`,
+            summary: `Synthesized failing check run to fail closed under API indexing latency when ${workflowName} failed.`,
+            text: null,
+          },
           startedAt: null,
           completedAt: null,
         });
@@ -909,7 +916,10 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     const normalizedConclusion = rawConclusion?.toLowerCase() ?? null;
     if (normalizedConclusion !== null && normalizedConclusion !== "success") {
       const associated = WORKFLOW_CHECK_RUN_NAMES.get(normalizedWorkflowName) ?? [];
-      if (associated.length === 0) {
+      const hasAssociatedCheck = initialPrData.checkRuns.some((c) =>
+        associated.some((a) => a.toLowerCase() === c.name.toLowerCase()),
+      );
+      if (associated.length === 0 || !hasAssociatedCheck) {
         executionErrors.push(
           `Triggering workflow_run "${workflowName}" completed with non-success conclusion "${rawConclusion}".`,
         );
