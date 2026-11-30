@@ -150,13 +150,15 @@ export function normalizeSourceryReviewer(input: NormalizerInput): ReviewerExecu
       ? [...knownCommitShas].filter((sha) => sha.startsWith(acknowledgedSha.toLowerCase()))
       : [];
     const isAcknowledgedInAncestry = !acknowledgedSha || matchingCommitShas.length === 1;
-    const isHumanResolver = Boolean(
+    const repoOwner = input.repository?.split("/")[0]?.toLowerCase();
+    const isHumanMaintainerResolver = Boolean(
       thread.resolvedByLogin &&
         !thread.resolvedByLogin.toLowerCase().endsWith("[bot]") &&
-        !isSourceryAuthor(thread.resolvedByLogin),
+        !isSourceryAuthor(thread.resolvedByLogin) &&
+        (repoOwner ? thread.resolvedByLogin.toLowerCase() === repoOwner : true),
     );
 
-    const isResolved = thread.isResolved && (isHumanResolver || isAcknowledgedInAncestry);
+    const isResolved = thread.isResolved && (isHumanMaintainerResolver || isAcknowledgedInAncestry);
     const isBlocking = !isResolved && (severity === "HIGH" || severity === "MEDIUM");
     const lineRange = resolveThreadLineRange(thread);
 
