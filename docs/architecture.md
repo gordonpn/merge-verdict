@@ -179,7 +179,7 @@ sequenceDiagram
 
     Dev->>GH: Push commit or update review thread
     GH->>WF: Trigger workflow (pull_request_target / review / workflow_run)
-    WF->>WF: Acquire PR concurrency lock (serialized queue; cancel-in-progress optional)
+    WF->>WF: Acquire PR concurrency lock (serialized queue per PR)
     WF->>GH: Fast Invalidation: set check run in_progress / non-passing
     WF->>Core: Invoke verification engine
 

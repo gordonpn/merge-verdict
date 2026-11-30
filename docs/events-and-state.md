@@ -55,15 +55,17 @@ Merge Verdict serializes evaluations per pull request in a job-level concurrency
 jobs:
   evaluate:
     concurrency:
-      group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || github.event.issue.number || github.event.check_run.pull_requests[0].number || github.event.workflow_run.pull_requests[0].number || github.run_id }}
+      group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number) || (github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number) || (github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number) || github.run_id }}
       cancel-in-progress: false
 ```
 
 **Behavior**:
 
 - Workflows are isolated per pull request.
-- Because `concurrency` is scoped to `jobs.evaluate`, events rejected by `jobs.evaluate.if` (bot actors, non-PR comments, self checks, and empty or multi-PR runs) skip without publishing checks and rely on GitHub Actions evaluating `jobs.evaluate.if` before occupying the PR concurrency slot, while Section 3 snapshot verification prevents stale runs from publishing over newer state.
+- The concurrency group expression guards array indexes (`check_run.pull_requests[0] != null` and `workflow_run.pull_requests[0] != null`) and issue links (`issue.pull_request != null`) so events with empty arrays or non-PR issue comments evaluate null-safely and fall back to `github.run_id`.
+- Events rejected by `jobs.evaluate.if` (bot actors, non-PR comments, self checks, and empty or multi-PR runs) skip without publishing checks, while Section 3 snapshot verification prevents stale runs from publishing over newer state.
 - During the advisory rollout (`cancel-in-progress: false`), incoming eligible events queue behind any active run for the same PR so a pending run can evaluate once the active check publication finishes without mid-publication cancellation. GitHub keeps at most one active and one pending job per group; newer pending jobs replace older pending jobs, and execution order is not guaranteed. Active cancellation (`cancel-in-progress: true`) requires live cancellation recovery validation first.
+- The `merge_group` event trigger is omitted because Merge Verdict operates as an authoritative status check directly on pull requests before merge; merge queue evaluation is deferred.
 
 ### 2.2. Self-Triggering Loop Prevention
 

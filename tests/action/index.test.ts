@@ -753,7 +753,9 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       },
     });
     expect(result.skipped).toBe(true);
-    expect(result.reason).toContain("Actions workflows refresh via workflow_run");
+    expect(result.reason).toContain(
+      "from github-actions. Actions workflows refresh via workflow_run",
+    );
   });
 
   it("skips workflow_run events for merge-verdict while allowing parent CI workflows", () => {
@@ -767,7 +769,17 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(selfRun.skipped).toBe(true);
     expect(selfRun.reason).toContain("merge-verdict");
 
-    for (const name of ["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]) {
+    for (const name of [
+      "ci",
+      "CI",
+      "coverage",
+      "CodeQL",
+      "codeql",
+      "DeepSeek Review",
+      "deepseek review",
+      "PR-Agent",
+      "pr-agent",
+    ]) {
       const parentCiRun = isSelfTriggeredEvent({
         eventName: "workflow_run",
         actor: "octocat",

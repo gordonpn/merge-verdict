@@ -42,6 +42,7 @@ export const KNOWN_BOT_LOGINS = new Set([
 
 /**
  * Authoritative workflow names permitted to trigger verification via workflow_run completions.
+ * Stored in lower-case for case-insensitive normalization against workflow_run.name payloads.
  */
 export const ALLOWED_WORKFLOW_RUN_NAMES = new Set([
   "ci",
@@ -249,10 +250,17 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       normalizedCheckName === "merge-verdict" ||
       normalizedCheckName === "runner / merge-verdict" ||
       (normalizedCheckName === requiredCheckName && requiredCheckName.startsWith("merge-verdict"));
-    if (isExactSelfCheck || appSlug === "github-actions") {
+    if (isExactSelfCheck) {
       return {
         skipped: true,
-        reason: `Ignored check_run event for "${checkName}". Actions workflows refresh via workflow_run.`,
+        reason: `Ignored check_run event for self check "${checkName}".`,
+      };
+    }
+    if (appSlug === "github-actions") {
+      // shortcut: ignores github-actions check runs to avoid duplicate evaluations, relying on workflow_run for Actions completions
+      return {
+        skipped: true,
+        reason: `Ignored check_run event for "${checkName}" from github-actions. Actions workflows refresh via workflow_run.`,
       };
     }
   }
