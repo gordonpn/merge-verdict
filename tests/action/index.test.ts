@@ -1087,6 +1087,20 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       },
     });
     expect(noAppSlugResult.skipped).toBe(false);
+
+    const mismatchedBotSenderResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "unrelated-bot",
+      payload: {
+        sender: { login: "unrelated-bot", type: "Bot" },
+        check_run: {
+          name: "custom-ci / test",
+          app: { slug: "verified-app" },
+        },
+      },
+    });
+    expect(mismatchedBotSenderResult.skipped).toBe(true);
+    expect(mismatchedBotSenderResult.reason).toContain("does not match app");
   });
 
   it("allows pull_request_review events authored by third-party bot reviewers", () => {

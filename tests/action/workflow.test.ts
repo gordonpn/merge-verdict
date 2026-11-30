@@ -174,9 +174,6 @@ describe("automatic verdict workflow routing", () => {
 
     const evaluateIf = workflow.jobs?.evaluate?.if ?? "";
     expect(evaluateIf).not.toContain("head.repo.full_name == github.repository");
-    expect(evaluateIf).toContain(
-      "github.event.workflow_run.head_repository.full_name == github.repository",
-    );
     expect(evaluateIf).toContain("github.event_name == 'workflow_run'");
     expect(evaluateIf).toContain("github.event_name == 'check_run'");
     expect(evaluateIf).toContain("github.event.check_run.name != 'merge-verdict'");
@@ -207,6 +204,9 @@ describe("automatic verdict workflow routing", () => {
     );
     expect(evaluateIf).toContain(
       "github.event.workflow_run.head_repository.full_name == github.repository",
+    );
+    expect(rawWorkflow).toContain(
+      'scripts/assert-default-branch.sh "$DEFAULT_BRANCH" "$EXPECTED_REPOSITORY"',
     );
     expect(evaluateIf).toContain(
       'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',

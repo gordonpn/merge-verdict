@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-default_branch="${1:-}"
+default_branch="${1:-${DEFAULT_BRANCH:-}}"
 if [ -z "${default_branch}" ]; then
   echo "::error::Default branch argument is required."
   exit 1
 fi
 
-expected_arg="${2:-}"
-expected_repo="${3:-}"
+expected_arg="${2:-${EXPECTED_ARG:-${EXPECTED_REPOSITORY:-}}}"
+expected_repo="${3:-${EXPECTED_REPOSITORY:-}}"
 expected_sha=""
 
 if [[ "${expected_arg}" =~ ^[0-9a-fA-F]{40}$ ]]; then

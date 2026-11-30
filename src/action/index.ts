@@ -285,6 +285,21 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored check_run event for "${checkName}" from github-actions. Actions workflows refresh via workflow_run.`,
       };
     }
+    // When a bot sender triggers a third-party check_run with an app slug, verify the sender matches the app.
+    const senderRecord = asRecord(payload?.sender);
+    const senderLogin =
+      typeof senderRecord?.login === "string" ? senderRecord.login.trim().toLowerCase() : "";
+    const senderType =
+      typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
+    if (appSlug.length > 0 && senderType === "bot" && senderLogin.length > 0) {
+      const isMatchingAppSender = senderLogin === appSlug || senderLogin === `${appSlug}[bot]`;
+      if (!isMatchingAppSender) {
+        return {
+          skipped: true,
+          reason: `Ignored check_run event where bot sender "${senderLogin}" does not match app "${appSlug}".`,
+        };
+      }
+    }
   }
 
   if (eventName === "workflow_run") {
@@ -349,6 +364,17 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const senderType =
       typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
     const isActorBot = isBotLogin(actor) || senderType === "bot" || isBotLogin(senderLogin);
+    if (
+      isBot &&
+      actor.length > 0 &&
+      actor.toLowerCase() !== reviewLogin.toLowerCase() &&
+      !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase())
+    ) {
+      return {
+        skipped: true,
+        reason: `Ignored pull_request_review event where actor "${actor}" does not match reviewer bot "${reviewLogin}".`,
+      };
+    }
     if (
       isActorBot &&
       !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase()) &&
