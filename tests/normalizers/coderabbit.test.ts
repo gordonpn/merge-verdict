@@ -38,6 +38,41 @@ describe("normalizeCodeRabbitReviewer", () => {
     expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
   });
 
+  it("classifies skipped check run with paused review as SKIPPED", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 2,
+        name: "CodeRabbit",
+        status: "completed",
+        conclusion: "skipped",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: {
+          title: "Review paused",
+          summary: "Result: Skipped - Review paused",
+          text: null,
+        },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const result = normalizeCodeRabbitReviewer({
+      headSha,
+      checkRuns,
+      reviewThreads: [],
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("SKIPPED");
+    expect(result.isFresh).toBe(true);
+    expect(result.verdict).toBe("NONE");
+    expect(result.checkRunConclusion).toBe("skipped");
+    expect(result.findings).toEqual([]);
+    expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
+  });
+
   it("classifies neutral check run with review limit message as RATE_LIMITED", () => {
     const checkRuns: GitHubCheckRun[] = [
       {

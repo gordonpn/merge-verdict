@@ -317,6 +317,9 @@ export function normalizeCodeRabbitReviewer(input: NormalizerInput): ReviewerExe
   } else if (checkRun && checkRun.status !== "completed") {
     status = "PENDING";
     verdict = "NONE";
+  } else if (checkRun && checkRun.conclusion === "skipped") {
+    status = "SKIPPED";
+    verdict = "NONE";
   } else if (checkRun && checkRun.conclusion !== "success") {
     status = "FAILED";
     verdict =
