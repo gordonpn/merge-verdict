@@ -380,6 +380,28 @@ describe("repository and pull request number extraction", () => {
       }),
     ).toBeNull();
 
+    expect(
+      extractPullRequestNumber(undefined, {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "attacker/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBe(88);
+
     expect(extractPullRequestNumber("0", { pull_request: { number: 99 } })).toBeNull();
     expect(extractPullRequestNumber("-1", { pull_request: { number: 99 } })).toBeNull();
 

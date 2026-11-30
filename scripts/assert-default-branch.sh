@@ -7,13 +7,34 @@ if [ -z "${default_branch}" ]; then
   exit 1
 fi
 
-expected_sha="${2:-}"
+expected_arg="${2:-}"
+expected_repo="${3:-}"
+expected_sha=""
+
+if [[ "${expected_arg}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+  expected_sha="${expected_arg}"
+elif [ -n "${expected_arg}" ] && [ -z "${expected_repo}" ]; then
+  expected_repo="${expected_arg}"
+fi
+
+if [ -n "${expected_repo}" ]; then
+  origin_url="$(git remote get-url origin 2>/dev/null || true)"
+  case "${origin_url}" in
+    *"github.com/${expected_repo}"*|*"github.com:${expected_repo}"*)
+      ;;
+    *)
+      echo "::error::Remote origin URL (${origin_url}) does not match expected repository (${expected_repo})."
+      exit 1
+      ;;
+  esac
+fi
+
+if [ -n "$(git status --porcelain 2>/dev/null || true)" ]; then
+  echo "::error::Working directory has uncommitted or untracked changes."
+  exit 1
+fi
 
 target_sha="$(git rev-parse HEAD)"
-
-if ! git rev-parse --verify "origin/${default_branch}" >/dev/null 2>&1; then
-  git fetch --no-tags --depth=1 origin "refs/heads/${default_branch}:refs/remotes/origin/${default_branch}"
-fi
 
 origin_sha="$(git rev-parse --verify "origin/${default_branch}" 2>/dev/null || true)"
 if [ -z "${origin_sha}" ]; then

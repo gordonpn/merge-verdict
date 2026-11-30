@@ -567,6 +567,15 @@ export function extractPullRequestNumber(
       if (!ALLOWED_WORKFLOW_RUN_NAMES.has(workflowName)) {
         continue;
       }
+      const headRepo = getNestedString(runRecord, "head_repository", "full_name");
+      const baseRepo = getNestedString(payload, "repository", "full_name");
+      if (
+        headRepo.length > 0 &&
+        baseRepo.length > 0 &&
+        headRepo.toLowerCase() !== baseRepo.toLowerCase()
+      ) {
+        continue;
+      }
     }
     if (Array.isArray(runRecord?.pull_requests) && runRecord.pull_requests.length === 1) {
       const firstPr = asRecord(runRecord.pull_requests[0]);

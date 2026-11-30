@@ -63,7 +63,7 @@ jobs:
       (github.event_name != 'workflow_run' ||
         (github.event.workflow_run.name != 'merge-verdict' &&
          github.event.workflow_run.name != 'runner / merge-verdict' &&
-         github.event.workflow_run.head_repository.full_name == github.event.repository.full_name &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
          contains(fromJSON('["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]'), github.event.workflow_run.name)))
     steps:
       - name: Checkout trusted base branch
@@ -73,7 +73,7 @@ jobs:
           persist-credentials: false
 
       - name: Assert trusted default branch checkout
-        run: bash scripts/assert-default-branch.sh "${{ github.event.repository.default_branch }}"
+        run: bash scripts/assert-default-branch.sh "${{ github.event.repository.default_branch }}" "${{ github.repository }}"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1

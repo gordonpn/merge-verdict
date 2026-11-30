@@ -102,4 +102,58 @@ describe("assert-default-branch script", () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("does not match expected SHA");
   });
+
+  it("fails when remote origin does not match expected repository", () => {
+    const directory = createTempDir();
+    spawnSync("git", ["init", "-b", "main"], { cwd: directory });
+    spawnSync("git", ["config", "user.name", "Test"], { cwd: directory });
+    spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: directory });
+    spawnSync("git", ["commit", "--allow-empty", "-m", "Initial commit"], { cwd: directory });
+    spawnSync("git", ["remote", "add", "origin", "https://github.com/attacker/merge-verdict.git"], {
+      cwd: directory,
+    });
+    spawnSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: directory });
+
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("does not match expected repository");
+  });
+
+  it("passes when remote origin matches expected repository", () => {
+    const directory = createTempDir();
+    spawnSync("git", ["init", "-b", "main"], { cwd: directory });
+    spawnSync("git", ["config", "user.name", "Test"], { cwd: directory });
+    spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: directory });
+    spawnSync("git", ["commit", "--allow-empty", "-m", "Initial commit"], { cwd: directory });
+    spawnSync("git", ["remote", "add", "origin", "https://github.com/gordonpn/merge-verdict.git"], {
+      cwd: directory,
+    });
+    spawnSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: directory });
+
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+  });
+
+  it("fails when working directory has untracked or uncommitted changes", () => {
+    const directory = createTempDir();
+    spawnSync("git", ["init", "-b", "main"], { cwd: directory });
+    spawnSync("git", ["config", "user.name", "Test"], { cwd: directory });
+    spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: directory });
+    spawnSync("git", ["commit", "--allow-empty", "-m", "Initial commit"], { cwd: directory });
+    spawnSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: directory });
+    spawnSync("touch", ["untracked.txt"], { cwd: directory });
+
+    const result = spawnSync("bash", [scriptPath, "main"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("uncommitted or untracked changes");
+  });
 });

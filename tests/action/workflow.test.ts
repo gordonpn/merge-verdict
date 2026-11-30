@@ -174,6 +174,9 @@ describe("automatic verdict workflow routing", () => {
 
     const evaluateIf = workflow.jobs?.evaluate?.if ?? "";
     expect(evaluateIf).not.toContain("head.repo.full_name == github.repository");
+    expect(evaluateIf).toContain(
+      "github.event.workflow_run.head_repository.full_name == github.repository",
+    );
     expect(evaluateIf).toContain("github.event_name == 'workflow_run'");
     expect(evaluateIf).toContain("github.event_name == 'check_run'");
     expect(evaluateIf).toContain("github.event.check_run.name != 'merge-verdict'");
@@ -203,7 +206,7 @@ describe("automatic verdict workflow routing", () => {
       "github.event.issue.pull_request != null && github.event.issue.number != null",
     );
     expect(evaluateIf).toContain(
-      "github.event.workflow_run.head_repository.full_name == github.event.repository.full_name",
+      "github.event.workflow_run.head_repository.full_name == github.repository",
     );
     expect(evaluateIf).toContain(
       'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
