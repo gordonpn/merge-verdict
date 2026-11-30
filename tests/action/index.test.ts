@@ -437,6 +437,18 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "deleted",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {},
+        },
+      }).skipped,
+    ).toBe(false);
   });
 
   it.each(["merge-verdict[bot]", "github-actions[bot]"])(
