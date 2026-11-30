@@ -770,6 +770,59 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "codecov-commenter",
+        payload: {
+          action: "created",
+          sender: { login: "codecov-commenter", type: "Bot" },
+          comment: { user: { login: "codecov-commenter" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "codecov[bot]",
+        payload: {
+          action: "created",
+          sender: { login: "codecov[bot]", type: "Bot" },
+          comment: { user: { login: "codecov[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          sender: {
+            login: "gordonpn",
+            type: "User",
+            author_association: "COLLABORATOR",
+          },
+          comment: {
+            user: { login: "gordonpn" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "unlisted-bot[bot]",
+        payload: {
+          review: { user: { login: "unlisted-bot[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
   });
 
   it("does not skip third-party checks whose name happens to match a generic non-merge-verdict required check name", () => {

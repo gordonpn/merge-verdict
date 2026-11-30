@@ -329,6 +329,12 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored pull_request_review event authored by unlisted bot "${reviewLogin}".`,
       };
     }
+    if (actor.length > 0 && isBotLogin(actor) && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase())) {
+      return {
+        skipped: true,
+        reason: `Ignored pull_request_review event triggered by unlisted bot actor "${actor}".`,
+      };
+    }
   }
 
   if (eventName === "issue_comment" || eventName === "pull_request_review_comment") {
@@ -357,14 +363,24 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       isCollaborator;
     // Human deletions of publisher bot comments (isSelfBotLogin) refresh both same-repo
     // and fork PRs through trusted default-branch runner code and API-collected base policy.
-    // Bot-comment edits are excluded from auto-refresh to eliminate evidence injection and amplification
-    // surfaces (see src/collector/pr-agent-provenance.ts); maintainers can delete the comment or use workflow_dispatch.
-    const isTargetBotComment = isSelfBotLogin(commentLogin);
-    const isHumanRefresh = isTargetBotComment && action === "deleted" && isHumanActor;
-    if (isTargetBotComment && !isHumanRefresh) {
+    // Bot-comment edits and non-self bot comments are excluded from auto-refresh to eliminate evidence injection
+    // and amplification surfaces (see src/collector/pr-agent-provenance.ts); maintainers can delete the comment or use workflow_dispatch.
+    const isBotComment = isBotLogin(commentLogin);
+    const isHumanRefresh = isSelfBotLogin(commentLogin) && action === "deleted" && isHumanActor;
+    if (isBotComment && !isHumanRefresh) {
       return {
         skipped: true,
         reason: `Ignored ${eventName} event authored by "${commentLogin}".`,
+      };
+    }
+    if (
+      isBotLogin(actor) ||
+      isBotLogin(senderLogin) ||
+      (senderType.length > 0 && senderType !== "user")
+    ) {
+      return {
+        skipped: true,
+        reason: `Ignored ${eventName} event triggered by bot actor "${actor}".`,
       };
     }
   }
