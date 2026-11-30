@@ -267,7 +267,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const normalizedCheckName = checkName.toLowerCase();
     // Normalize app slug to lowercase to mirror the workflow if gate check.
     const rawAppSlug = getNestedString(checkRun, "app", "slug");
-    const appSlug = rawAppSlug.toLowerCase();
+    const appSlug = typeof rawAppSlug === "string" ? rawAppSlug.toLowerCase() : "";
     const isExactSelfCheck =
       normalizedCheckName === "merge-verdict" ||
       normalizedCheckName === "runner / merge-verdict" ||
@@ -301,9 +301,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       };
     }
     const headRepoFullName = getNestedString(workflowRun, "head_repository", "full_name");
-    const repoFullName =
-      getNestedString(payload, "repository", "full_name") ||
-      getNestedString(workflowRun, "repository", "full_name");
+    const repoFullName = getNestedString(payload, "repository", "full_name");
     if (
       headRepoFullName.length === 0 ||
       repoFullName.length === 0 ||
@@ -379,7 +377,13 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       typeof commentRecord?.author_association === "string"
         ? commentRecord.author_association.trim().toUpperCase()
         : "";
-    const effectiveAssociation = senderAssociation || commentAssociation;
+    // When deleting or editing someone else's comment (such as a bot comment),
+    // only the acting sender's association represents the actor's permissions.
+    const effectiveAssociation =
+      senderAssociation ||
+      (senderLogin.length > 0 && commentLogin.toLowerCase() === senderLogin.toLowerCase()
+        ? commentAssociation
+        : "");
     const isCollaborator =
       (effectiveAssociation === "OWNER" ||
         effectiveAssociation === "MEMBER" ||
@@ -392,8 +396,12 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       !isBotLogin(senderLogin) &&
       senderType === "user" &&
       isCollaborator;
-    // Human deletions of publisher bot comments (isSelfBotLogin) refresh both same-repo
-    // and fork PRs through trusted default-branch runner code and API-collected base policy.
+    // Human deletions of self-bot comments (isSelfBotLogin, encompassing merge-verdict[bot],
+    // github-actions[bot], and dependabot[bot]) refresh both same-repo and fork PRs through
+    // trusted default-branch runner code and API-collected base policy. While any Actions-authored
+    // bot comment deletion by an authenticated collaborator triggers re-evaluation, the surface
+    // is strictly bounded by collaborator authentication (isCollaborator), human sender checks
+    // (isHumanActor), and Actions concurrency limits.
     // Bot-comment edits and non-self bot comments are excluded from auto-refresh to eliminate evidence injection
     // and amplification surfaces (see src/collector/pr-agent-provenance.ts); maintainers can delete the comment or use workflow_dispatch.
     const isBotComment = isBotLogin(commentLogin);

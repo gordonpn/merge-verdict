@@ -57,6 +57,7 @@ jobs:
         (github.event.check_run.name != 'merge-verdict' &&
          github.event.check_run.name != 'runner / merge-verdict' &&
          (github.event.check_run.app == null ||
+          github.event.check_run.app.slug == null ||
           (github.event.check_run.app.slug != 'github-actions' &&
            github.event.check_run.app.slug != 'GitHub-Actions')))) &&
       (github.event_name != 'workflow_run' ||

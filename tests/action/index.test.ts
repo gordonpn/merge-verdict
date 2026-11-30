@@ -613,6 +613,24 @@ describe("isSelfTriggeredEvent loop prevention", () => {
           },
         },
       }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "deleted",
+          sender: {
+            login: "gordonpn",
+            type: "User",
+          },
+          comment: {
+            user: { login: "gordonpn" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
     ).toBe(false);
 
     expect(
@@ -1024,6 +1042,31 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     );
   });
 
+  it("allows non-self check_run events when app or app.slug is absent or non-app integration", () => {
+    const noAppResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      payload: {
+        check_run: {
+          name: "custom-ci / test",
+        },
+      },
+    });
+    expect(noAppResult.skipped).toBe(false);
+
+    const noAppSlugResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      payload: {
+        check_run: {
+          name: "custom-ci / test",
+          app: { id: 123 },
+        },
+      },
+    });
+    expect(noAppSlugResult.skipped).toBe(false);
+  });
+
   it("allows pull_request_review events authored by third-party bot reviewers", () => {
     const result = isSelfTriggeredEvent({
       eventName: "pull_request_review",
@@ -1121,6 +1164,19 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     });
     expect(forkRun.skipped).toBe(true);
     expect(forkRun.reason).toContain("from untrusted or fork repository");
+
+    const missingPayloadRepoRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+        },
+      },
+    });
+    expect(missingPayloadRepoRun.skipped).toBe(true);
+    expect(missingPayloadRepoRun.reason).toContain("from untrusted or fork repository");
   });
 
   it("skips plain-login bots without [bot] suffix on interactive events", () => {
