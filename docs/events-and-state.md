@@ -22,7 +22,7 @@ The following events are directly supported by GitHub Actions workflows and will
 
 Check and workflow completion events with zero or multiple associated PRs are skipped to avoid ambiguous routing. Use `workflow_dispatch` with an explicit PR number for these cases. Fork and comment-triggered reviewer runs with empty PR associations remain tracked in #169.
 
-For `issue_comment`, `issue.pull_request` contains links rather than the PR head repository. Human edits or deletions of known publisher-bot conversation comments refresh both same-repository and fork PRs. Under `pull_request_target`, the workflow executes with elevated `checks: write` permissions while checking out trusted default-branch code. Pull request content from external forks or branch heads (such as diffs, commits, and review comments) is treated strictly as untrusted external data read via authenticated GitHub REST and GraphQL APIs with bounded pagination and payload size limits, never executing untrusted code from pull request branches.
+For `issue_comment`, `issue.pull_request` contains links rather than the PR head repository. Human edits or deletions of known publisher-bot conversation comments refresh both same-repository and fork PRs. Review events, conversation comments, and inline comments execute trusted default-branch code and collect target PR state and protected-base policy through the API without executing or reading PR-head code from disk.
 
 ### 1.2. The Thread-Resolution Gap: `pull_request_review_thread`
 
@@ -55,7 +55,7 @@ Merge Verdict serializes evaluations per pull request in a job-level concurrency
 jobs:
   evaluate:
     concurrency:
-      group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number) || (github.event.check_run.pull_requests != null && github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null && github.event.check_run.pull_requests[0].number) || (github.event.workflow_run.pull_requests != null && github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null && github.event.workflow_run.pull_requests[0].number) || github.run_id }}
+      group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number) || (github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[1] == null && github.event.check_run.pull_requests[0].number) || (github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[1] == null && github.event.workflow_run.pull_requests[0].number) || github.run_id }}
       cancel-in-progress: false
 ```
 
@@ -64,7 +64,7 @@ jobs:
 - Workflows are isolated per pull request.
 - Concurrency invariant: for a given pull request, at most one evaluation publishes at a time; new events queue rather than cancelling active runs.
 - Trust boundary invariant: `pull_request_target` with `checks: write` strictly checks out and executes base-branch code only. Branch protection on the repository default branch is strictly required for this trust invariant to hold.
-- The concurrency group expression guards array existence and indexes (`check_run.pull_requests != null`, `check_run.pull_requests[0] != null`, `check_run.pull_requests[1] == null`, `workflow_run.pull_requests != null`, `workflow_run.pull_requests[0] != null`, and `workflow_run.pull_requests[1] == null`) and issue links (`issue.pull_request != null`) so events with empty arrays, multiple PRs, or non-PR issue comments evaluate null-safely and fall back to `github.run_id`.
+- The concurrency group expression guards array indexes (`check_run.pull_requests[0] != null`, `check_run.pull_requests[1] == null`, `workflow_run.pull_requests[0] != null`, and `workflow_run.pull_requests[1] == null`) and issue links (`issue.pull_request != null`) so events with empty arrays, multiple PRs, or non-PR issue comments evaluate null-safely and fall back to `github.run_id`.
 - Events rejected by `jobs.evaluate.if` (bot actors, non-PR comments, self checks, non-allow-listed workflow runs, and empty or multi-PR runs) skip without publishing checks, while Section 3 snapshot verification prevents stale runs from publishing over newer state.
 - During the advisory rollout (`cancel-in-progress: false`), incoming eligible events queue behind any active run for the same PR so a pending run can evaluate once the active check publication finishes without mid-publication cancellation. GitHub keeps at most one active and one pending job per group; newer pending jobs replace older pending jobs, and execution order is not guaranteed. Active cancellation (`cancel-in-progress: true`) requires live cancellation recovery validation first.
 - The `merge_group` event trigger is omitted because Merge Verdict operates as an authoritative status check directly on pull requests before merge; merge queue evaluation is deferred.
@@ -143,14 +143,6 @@ Merge queue execution is not implemented by the current workflow. The following 
 - GitHub evaluates pull requests by generating a synthetic test-merge commit (`refs/pull/{number}/merge` or temporary queue ref) combining the PR branch with current `main`.
 - Workflows triggered by `merge_group` evaluate this synthetic merge commit SHA rather than the PR branch head SHA.
 - The integration must bind snapshot verification and status publication to the synthetic merge group SHA rather than the PR head SHA. Adding a trigger alone does not provide this contract.
-
-### 3.6. Workflow Run Freshness and Non-Success Conclusion Handling
-
-When Merge Verdict is triggered by a `workflow_run: [completed]` event:
-
-1. **Conclusion Verification**: The engine directly inspects `github.event.workflow_run.conclusion`. If the triggering parent workflow completed with a non-success conclusion (`failure`, `cancelled`, `timed_out`), the engine reconciles the corresponding check runs to non-success, preventing GitHub API indexing delays from publishing a false `PASS`.
-2. **Success Freshness**: If the triggering parent workflow completed with `conclusion: "success"`, child check runs must still be independently observed as completed and passing in the collected snapshot. If child check runs are still `in_progress` or unindexed, the policy evaluates `PENDING`, never `PASS`.
-3. **Publisher Precedence**: Pre-publication snapshot verification prevents stale evaluations from overwriting newer check publications, while workflow run conclusion reconciliation ensures the evaluation content itself reflects the parent workflow outcome.
 
 ## 4. State Transitions and Verdict Lifecycle
 
