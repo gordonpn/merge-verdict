@@ -7,7 +7,7 @@ if [ -z "${default_branch}" ]; then
   exit 1
 fi
 
-expected_sha="${2:-${GITHUB_SHA:-}}"
+expected_sha="${2:-}"
 
 target_sha="$(git rev-parse HEAD)"
 
