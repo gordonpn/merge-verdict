@@ -8,7 +8,15 @@ if (process.argv.includes("POST")) {
   }
   process.stdout.write(JSON.stringify({ id: 101, body: request.body }));
 } else if (process.argv.some((arg) => arg.includes("/comments"))) {
-  process.stdout.write(process.env.TEST_COMMENTS_JSON ?? "[]");
+  if (process.env.TEST_COMMENTS_PATH) {
+    const content = readFileSync(process.env.TEST_COMMENTS_PATH, "utf8");
+    if (content.length > 10 * 1024 * 1024) {
+      throw new Error("Test comments file exceeds maximum allowable size");
+    }
+    process.stdout.write(content);
+  } else {
+    process.stdout.write(process.env.TEST_COMMENTS_JSON ?? "[]");
+  }
 } else {
   process.stdout.write(process.env.TEST_CURRENT_HEAD ?? "");
 }

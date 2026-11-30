@@ -312,4 +312,63 @@ describe("publishGeneratedReview", () => {
       }
     },
   );
+
+  it("processes large comment histories exceeding 1MB without buffer exhaustion", () => {
+    const directory = mkdtempSync(join(tmpdir(), "pr-agent-publisher-large-"));
+    const outputPath = join(directory, "output.jsonl");
+    const provenancePath = join(directory, "provenance.json");
+    const commentsPath = join(directory, "comments.json");
+    symlinkSync(
+      fileURLToPath(new URL("../fixtures/pr-agent/posting-gh.ts", import.meta.url)),
+      join(directory, "gh"),
+    );
+    writeFileSync(outputPath, output());
+    writeFileSync(
+      commentsPath,
+      JSON.stringify([
+        [
+          {
+            user: { login: "someone" },
+            body: "x".repeat(1024 * 1024 + 100),
+          },
+        ],
+      ]),
+    );
+
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [fileURLToPath(new URL("../../scripts/publish-pr-agent-review.ts", import.meta.url))],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${directory}${delimiter}${process.env.PATH ?? ""}`,
+            GITHUB_REPOSITORY: context().repository,
+            HEAD_SHA: context().headSha,
+            PR_NUMBER: "1",
+            GITHUB_RUN_ID: "30",
+            GITHUB_RUN_ATTEMPT: "2",
+            PR_AGENT_OUTPUT_PATH: outputPath,
+            PROVENANCE_PATH: provenancePath,
+            TEST_CURRENT_HEAD: context().headSha,
+            TEST_COMMENTS_PATH: commentsPath,
+          },
+        },
+      );
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(provenancePath)).toBe(true);
+      const evidence: unknown = JSON.parse(readFileSync(provenancePath, "utf8"));
+      expect(evidence).toMatchObject({
+        schema_version: 2,
+        workflow_path: ".github/workflows/pr-agent.yml",
+        comment_id: 101,
+        head_sha: context().headSha,
+        run_attempt: 2,
+      });
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
 });
