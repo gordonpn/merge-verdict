@@ -40,12 +40,15 @@ describe("automatic verdict workflow routing", () => {
 
     const jobNameToWorkflowName = new Map<string, string>();
     for (const producer of producerWorkflows) {
-      if (!producer.name || !producer.jobs) {
+      if (!producer.name) {
         continue;
       }
-      for (const job of Object.values(producer.jobs)) {
-        if (job.name) {
-          jobNameToWorkflowName.set(job.name, producer.name);
+      jobNameToWorkflowName.set(producer.name, producer.name);
+      if (producer.jobs) {
+        for (const job of Object.values(producer.jobs)) {
+          if (job.name) {
+            jobNameToWorkflowName.set(job.name, producer.name);
+          }
         }
       }
     }
@@ -61,8 +64,10 @@ describe("automatic verdict workflow routing", () => {
 
     for (const requiredCheck of policy.required_checks ?? []) {
       const owningWorkflow = jobNameToWorkflowName.get(requiredCheck);
+      expect(owningWorkflow).toBeDefined();
       if (owningWorkflow) {
         expect(configuredWorkflows).toContain(owningWorkflow);
+        expect(ALLOWED_WORKFLOW_RUN_NAMES.has(owningWorkflow.toLowerCase())).toBe(true);
       }
     }
   });

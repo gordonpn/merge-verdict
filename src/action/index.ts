@@ -273,9 +273,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const isExactSelfCheck =
       normalizedCheckName === "merge-verdict" ||
       normalizedCheckName === "runner / merge-verdict" ||
-      (normalizedCheckName === requiredCheckName &&
-        (requiredCheckName.startsWith("merge-verdict") ||
-          requiredCheckName.includes("merge-verdict")));
+      normalizedCheckName === requiredCheckName;
     if (isExactSelfCheck) {
       return {
         skipped: true,

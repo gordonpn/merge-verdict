@@ -3,7 +3,15 @@ set -euo pipefail
 
 default_branch="${1:-main}"
 target_sha="$(git rev-parse HEAD)"
-origin_sha="$(git rev-parse "origin/${default_branch}")"
+if ! git rev-parse --verify "origin/${default_branch}" >/dev/null 2>&1; then
+  git fetch --no-tags --depth=1 origin "refs/heads/${default_branch}:refs/remotes/origin/${default_branch}"
+fi
+
+origin_sha="$(git rev-parse --verify "origin/${default_branch}" 2>/dev/null || true)"
+if [ -z "${origin_sha}" ]; then
+  echo "::error::Could not resolve origin/${default_branch} reference."
+  exit 1
+fi
 
 if [ "${target_sha}" != "${origin_sha}" ]; then
   echo "::error::Checked out SHA ${target_sha} does not match origin/${default_branch} (${origin_sha})."

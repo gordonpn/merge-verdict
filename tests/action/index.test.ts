@@ -825,16 +825,27 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     ).toBe(true);
   });
 
-  it("does not skip third-party checks whose name happens to match a generic non-merge-verdict required check name", () => {
-    const result = isSelfTriggeredEvent({
+  it("skips check_run events matching the configured required check name while allowing unrelated checks", () => {
+    const skippedResult = isSelfTriggeredEvent({
       eventName: "check_run",
       actor: "octocat",
-      requiredCheckName: "ci",
+      requiredCheckName: "Merge Verdict / policy",
+      payload: {
+        check_run: { name: "Merge Verdict / policy" },
+      },
+    });
+    expect(skippedResult.skipped).toBe(true);
+    expect(skippedResult.reason).toContain("Merge Verdict / policy");
+
+    const allowedResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      requiredCheckName: "Merge Verdict / policy",
       payload: {
         check_run: { name: "ci" },
       },
     });
-    expect(result.skipped).toBe(false);
+    expect(allowedResult.skipped).toBe(false);
   });
 
   it("skips check_run events for the merge-verdict check run", () => {
@@ -1967,7 +1978,7 @@ describe("runAction end-to-end orchestration", () => {
     const resolvedThread = {
       id: "PRRT_sourcery_1",
       isResolved: true,
-      resolvedByLogin: "gordonpn",
+      resolvedByLogin: "sourcery-ai[bot]",
       isOutdated: true,
       path: "src/index.ts",
       line: 10,

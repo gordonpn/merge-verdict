@@ -225,7 +225,7 @@ async function main(): Promise<void> {
   const currentHead = execFileSync(
     "gh",
     ["api", `repos/${repository}/pulls/${target.pullRequestNumber}`, "--jq", ".head.sha"],
-    { encoding: "utf8", maxBuffer: EXEC_MAX_BUFFER },
+    { encoding: "utf8" },
   ).trim();
   if (currentHead !== headSha) {
     throw new Error("PR head changed during review; refusing to publish obsolete evidence");
@@ -271,7 +271,7 @@ async function main(): Promise<void> {
           "--input",
           "-",
         ],
-        { input: JSON.stringify({ body }), encoding: "utf8", maxBuffer: EXEC_MAX_BUFFER },
+        { input: JSON.stringify({ body }), encoding: "utf8" },
       );
       const receipt: unknown = JSON.parse(response);
       return receipt;
