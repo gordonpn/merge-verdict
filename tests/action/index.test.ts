@@ -836,6 +836,76 @@ describe("isSelfTriggeredEvent loop prevention", () => {
 
     expect(
       isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "gordonpn",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "gordonpn",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "fork-contributor/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "gordonpn",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: null } },
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "fork-contributor/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
         eventName: "issue_comment",
         actor: "gordonpn",
         payload: {
@@ -873,6 +943,17 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     });
     expect(skippedResult.skipped).toBe(true);
     expect(skippedResult.reason).toContain("Merge Verdict / policy");
+
+    const mixedCaseSkipped = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      requiredCheckName: "Merge Verdict / policy",
+      payload: {
+        check_run: { name: "merge verdict / policy" },
+      },
+    });
+    expect(mixedCaseSkipped.skipped).toBe(true);
+    expect(mixedCaseSkipped.reason).toContain("merge verdict / policy");
 
     const allowedResult = isSelfTriggeredEvent({
       eventName: "check_run",

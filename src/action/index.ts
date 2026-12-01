@@ -252,6 +252,29 @@ function getNestedString(
   return typeof value === "string" ? value.trim() : "";
 }
 
+function skipForkReviewEvent(
+  eventName: string,
+  payload: Record<string, unknown> | null,
+): SelfTriggerResult | null {
+  const pullRequestRecord = asRecord(payload?.pull_request);
+  const headRecord = asRecord(pullRequestRecord?.head);
+  if (headRecord === null) {
+    return null;
+  }
+  const headRepoFullName = getNestedString(headRecord, "repo", "full_name");
+  const repoFullName = getNestedString(payload, "repository", "full_name");
+  if (
+    headRepoFullName.length === 0 ||
+    (repoFullName.length > 0 && headRepoFullName.toLowerCase() !== repoFullName.toLowerCase())
+  ) {
+    return {
+      skipped: true,
+      reason: `Ignored ${eventName} event for fork pull request "${headRepoFullName || "deleted-fork"}". Refresh fork pull requests via pull_request_target, collaborator issue_comment, or workflow_dispatch.`,
+    };
+  }
+  return null;
+}
+
 /**
  * Evaluates mandatory loop-prevention guards from `docs/events-and-state.md` Section 2.2.
  */
@@ -339,6 +362,10 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   }
 
   if (eventName === "pull_request_review") {
+    const forkSkip = skipForkReviewEvent(eventName, payload);
+    if (forkSkip !== null) {
+      return forkSkip;
+    }
     const action = typeof payload?.action === "string" ? payload.action.trim().toLowerCase() : "";
     const reviewRecord = asRecord(payload?.review);
     const reviewUser = asRecord(reviewRecord?.user);
@@ -398,6 +425,12 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   }
 
   if (eventName === "issue_comment" || eventName === "pull_request_review_comment") {
+    if (eventName === "pull_request_review_comment") {
+      const forkSkip = skipForkReviewEvent(eventName, payload);
+      if (forkSkip !== null) {
+        return forkSkip;
+      }
+    }
     const commentRecord = asRecord(payload?.comment);
     const commentUser = asRecord(commentRecord?.user);
     const commentUserType =
