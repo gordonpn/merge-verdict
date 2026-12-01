@@ -11,6 +11,18 @@ import {
   normalizeCodeRabbitReviewer,
 } from "../../src/normalizers/coderabbit.js";
 
+function makeChangesRequestedReview(commitSha: string): GitHubReviewSubmission {
+  return {
+    id: 305,
+    reviewerLogin: "coderabbitai[bot]",
+    state: "CHANGES_REQUESTED",
+    commitSha,
+    submittedAt: "2026-11-22T20:00:05Z",
+    body: "",
+    bodyDigest: "d305",
+  };
+}
+
 describe("normalizeCodeRabbitReviewer", () => {
   const headSha = "0123456789abcdef0123456789abcdef01234567";
 
@@ -38,40 +50,56 @@ describe("normalizeCodeRabbitReviewer", () => {
     expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
   });
 
-  it("classifies skipped check run with paused review as SKIPPED", () => {
-    const checkRuns: GitHubCheckRun[] = [
-      {
-        id: 2,
-        name: "CodeRabbit",
-        status: "completed",
-        conclusion: "skipped",
-        commitSha: headSha,
-        detailsUrl: null,
-        output: {
-          title: "Review paused",
-          summary: "Result: Skipped - Review paused",
-          text: null,
+  it.each([
+    [null, null, "NONE"],
+    ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null, "NONE"],
+    [headSha, null, "CHANGES_REQUESTED"],
+    [headSha, "COMMENTED", "CHANGES_REQUESTED"],
+    [headSha, "PENDING", "CHANGES_REQUESTED"],
+    [headSha, "APPROVED", "NONE"],
+    [headSha, "DISMISSED", "NONE"],
+  ] as const)(
+    "preserves current review evidence for a skipped check (%s, %s)",
+    (reviewSha, laterState, verdict) => {
+      const checkRuns: GitHubCheckRun[] = [
+        {
+          id: 2,
+          name: "CodeRabbit",
+          status: "completed",
+          conclusion: "skipped",
+          commitSha: headSha,
+          detailsUrl: null,
+          output: {
+            title: "Review paused",
+            summary: "Result: Skipped - Review paused",
+            text: null,
+          },
+          startedAt: null,
+          completedAt: null,
         },
-        startedAt: null,
-        completedAt: null,
-      },
-    ];
+      ];
 
-    const result = normalizeCodeRabbitReviewer({
-      headSha,
-      checkRuns,
-      reviewThreads: [],
-      reviews: [],
-      conversationComments: [],
-    });
+      const reviews = reviewSha === null ? [] : [makeChangesRequestedReview(reviewSha)];
+      if (laterState !== null) {
+        reviews.push({ ...makeChangesRequestedReview(headSha), id: 306, state: laterState });
+      }
 
-    expect(result.status).toBe("SKIPPED");
-    expect(result.isFresh).toBe(true);
-    expect(result.verdict).toBe("NONE");
-    expect(result.checkRunConclusion).toBe("skipped");
-    expect(result.findings).toEqual([]);
-    expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
-  });
+      const result = normalizeCodeRabbitReviewer({
+        headSha,
+        checkRuns,
+        reviewThreads: [],
+        reviews,
+        conversationComments: [],
+      });
+
+      expect(result.status).toBe("SKIPPED");
+      expect(result.isFresh).toBe(true);
+      expect(result.verdict).toBe(verdict);
+      expect(result.checkRunConclusion).toBe("skipped");
+      expect(result.findings).toEqual([]);
+      expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
+    },
+  );
 
   it("classifies neutral check run with review limit message as RATE_LIMITED", () => {
     const checkRuns: GitHubCheckRun[] = [
