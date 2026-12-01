@@ -1276,7 +1276,7 @@ describe("runAction end-to-end orchestration", () => {
     const resolvedThread = {
       id: "PRRT_sourcery_1",
       isResolved: true,
-      resolvedByLogin: "gordonpn",
+      resolvedByLogin: "sourcery-ai[bot]",
       isOutdated: true,
       path: "src/index.ts",
       line: 10,

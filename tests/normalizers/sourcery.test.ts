@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type {
   GitHubCheckRun,
@@ -5,6 +6,7 @@ import type {
   GitHubPullRequestData,
   GitHubReviewSubmission,
   GitHubReviewThread,
+  GitHubReviewThreadComment,
 } from "../../src/collector/github-collector.js";
 import { parseConfig } from "../../src/config/loader.js";
 import { ReviewerExecutionRecordSchema } from "../../src/models/reviewer.js";
@@ -14,6 +16,161 @@ import { evaluatePolicy } from "../../src/policy/evaluator.js";
 
 describe("normalizeSourceryReviewer", () => {
   const headSha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+
+  function makeResolutionComment(
+    authorLogin: string | null,
+    kind: "finding" | "acknowledgement" | "stale-acknowledgement" = "finding",
+  ): GitHubReviewThreadComment {
+    return {
+      id: kind,
+      authorLogin,
+      body: readFileSync(
+        new URL(`../fixtures/sourcery/resolution-${kind}.md`, import.meta.url),
+        "utf8",
+      ),
+      bodyDigest: kind,
+      path: "src/utils.ts",
+      line: 1,
+      originalLine: 1,
+      commitSha: headSha,
+      originalCommitSha: null,
+      createdAt: "2026-11-30T00:00:00Z",
+      updatedAt: "2026-11-30T00:00:00Z",
+    };
+  }
+
+  function makeResolutionThread(overrides: Partial<GitHubReviewThread> = {}): GitHubReviewThread {
+    return {
+      id: "resolution-thread",
+      isResolved: true,
+      resolvedByLogin: "owner",
+      isOutdated: false,
+      path: "src/utils.ts",
+      line: 1,
+      originalLine: 1,
+      comments: [makeResolutionComment("sourcery-ai[bot]")],
+      ...overrides,
+    };
+  }
+
+  it.each([undefined, "", "owner/", "owner/   ", "/repo", "owner/repo/", "owner/repo/extra"])(
+    "rejects the owner override for missing or malformed repository coordinates: %s",
+    (repository) => {
+      const thread = makeResolutionThread();
+
+      const result = normalizeSourceryReviewer({
+        headSha,
+        ...(repository === undefined ? {} : { repository }),
+        reviewThreads: [thread],
+      });
+
+      expect(result.findings).toEqual([
+        {
+          id: "resolution-thread",
+          reviewerId: "sourcery-ai",
+          threadId: "resolution-thread",
+          title: "Missing boundary validation",
+          description: makeResolutionComment("sourcery-ai[bot]").body,
+          severity: "HIGH",
+          isBlocking: true,
+          isResolved: false,
+          filePath: "src/utils.ts",
+          lineNumber: 1,
+          resolvedBy: "owner",
+        },
+      ]);
+    },
+  );
+
+  it.each(["contributor", null])("ignores ancestry claims from untrusted author %s", (author) => {
+    const thread = makeResolutionThread({
+      resolvedByLogin: "sourcery-ai[bot]",
+      comments: [
+        makeResolutionComment("sourcery-ai[bot]"),
+        makeResolutionComment(author, "acknowledgement"),
+      ],
+    });
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "owner/repo",
+      reviewThreads: [thread],
+    });
+
+    expect(result.findings[0]?.isResolved).toBe(false);
+    expect(result.findings[0]?.isBlocking).toBe(true);
+    expect(result.findings[0]?.acknowledgedCommitSha).toBeUndefined();
+  });
+
+  it.each(["owner", "sourcery-ai[bot]"])(
+    "accepts ancestry claims from trusted author %s",
+    (author) => {
+      const thread = makeResolutionThread({
+        resolvedByLogin: "sourcery-ai[bot]",
+        comments: [
+          makeResolutionComment("sourcery-ai[bot]"),
+          makeResolutionComment(author, "acknowledgement"),
+        ],
+      });
+
+      const result = normalizeSourceryReviewer({
+        headSha,
+        repository: "owner/repo",
+        reviewThreads: [thread],
+      });
+
+      expect(result.findings[0]?.isResolved).toBe(true);
+      expect(result.findings[0]?.isBlocking).toBe(false);
+      expect(result.findings[0]?.acknowledgedCommitSha).toBe("a1b2c3d");
+    },
+  );
+
+  it.each([
+    ["stale-acknowledgement", "acknowledgement", true, "a1b2c3d"],
+    ["acknowledgement", "stale-acknowledgement", false, "deadbee"],
+  ] as const)(
+    "uses the latest trusted acknowledgement after %s then %s",
+    (first, last, resolved, sha) => {
+      const thread = makeResolutionThread({
+        resolvedByLogin: "sourcery-ai[bot]",
+        comments: [
+          makeResolutionComment("sourcery-ai[bot]", first),
+          makeResolutionComment("sourcery-ai[bot]", last),
+        ],
+      });
+
+      const result = normalizeSourceryReviewer({
+        headSha,
+        repository: "owner/repo",
+        reviewThreads: [thread],
+      });
+
+      expect(result.findings[0]?.isResolved).toBe(resolved);
+      expect(result.findings[0]?.isBlocking).toBe(!resolved);
+      expect(result.findings[0]?.acknowledgedCommitSha).toBe(sha);
+      expect(thread.comments.map((comment) => comment.id)).toEqual([first, last]);
+    },
+  );
+
+  it("ignores an untrusted later acknowledgement after a trusted ancestry match", () => {
+    const thread = makeResolutionThread({
+      resolvedByLogin: "sourcery-ai[bot]",
+      comments: [
+        makeResolutionComment("sourcery-ai[bot]", "acknowledgement"),
+        makeResolutionComment("contributor", "stale-acknowledgement"),
+      ],
+    });
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "owner/repo",
+      reviewThreads: [thread],
+    });
+
+    expect(result.findings[0]?.isResolved).toBe(true);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.acknowledgedCommitSha).toBe("a1b2c3d");
+  });
 
   it("exports adapter object matching ReviewerNormalizer interface", () => {
     expect(sourceryNormalizer.reviewerId).toBe("sourcery-ai");
@@ -302,6 +459,431 @@ describe("normalizeSourceryReviewer", () => {
     expect(f3?.isBlocking).toBe(false);
 
     expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
+  });
+
+  it("accepts maintainer resolution even when acknowledged sha is not in ancestry", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 14,
+        name: "Sourcery review",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const reviewThreads: GitHubReviewThread[] = [
+      {
+        id: "thread_human_resolved",
+        isResolved: true,
+        resolvedByLogin: "gordonpn",
+        isOutdated: false,
+        path: "src/utils.ts",
+        line: 12,
+        originalLine: 12,
+        comments: [
+          {
+            id: "c_human",
+            authorLogin: "sourcery-ai[bot]",
+            body: "Addressed in [f41adcf]: Previous defaults carry over\n\nHigh · Previous defaults carry over",
+            bodyDigest: "d_human",
+            path: "src/utils.ts",
+            line: 12,
+            originalLine: 12,
+            commitSha: headSha,
+            createdAt: "2026-10-01T10:00:00Z",
+            updatedAt: "2026-10-01T10:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "gordonpn/merge-verdict",
+      ancestorCommitShas: [],
+      checkRuns,
+      reviewThreads,
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.isFresh).toBe(true);
+    expect(result.verdict).toBe("APPROVE");
+    expect(result.findings).toHaveLength(1);
+
+    const [f1] = result.findings;
+    expect(f1?.isResolved).toBe(true);
+    expect(f1?.isBlocking).toBe(false);
+    expect(f1?.resolvedBy).toBe("gordonpn");
+  });
+
+  it("accepts resolved thread when resolvedByLogin is a human maintainer without acknowledged sha", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 14,
+        name: "Sourcery review",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const reviewThreads: GitHubReviewThread[] = [
+      {
+        id: "thread_human_resolved_no_sha",
+        isResolved: true,
+        resolvedByLogin: "gordonpn",
+        isOutdated: false,
+        path: "src/utils.ts",
+        line: 12,
+        originalLine: 12,
+        comments: [
+          {
+            id: "c_human_no_sha",
+            authorLogin: "sourcery-ai[bot]",
+            body: "Previous defaults carry over\n\nHigh · Previous defaults carry over",
+            bodyDigest: "d_human_no_sha",
+            path: "src/utils.ts",
+            line: 12,
+            originalLine: 12,
+            commitSha: headSha,
+            createdAt: "2026-10-01T10:00:00Z",
+            updatedAt: "2026-10-01T10:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "gordonpn/merge-verdict",
+      ancestorCommitShas: [],
+      checkRuns,
+      reviewThreads,
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.isFresh).toBe(true);
+    expect(result.verdict).toBe("APPROVE");
+    expect(result.findings).toHaveLength(1);
+
+    const [f1] = result.findings;
+    expect(f1?.isResolved).toBe(true);
+    expect(f1?.isBlocking).toBe(false);
+    expect(f1?.resolvedBy).toBe("gordonpn");
+  });
+
+  it("rejects non-maintainer human resolution when acknowledged sha is not in ancestry", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 14,
+        name: "Sourcery review",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const reviewThreads: GitHubReviewThread[] = [
+      {
+        id: "thread_untrusted_human_resolved",
+        isResolved: true,
+        resolvedByLogin: "fork-contributor",
+        isOutdated: false,
+        path: "src/utils.ts",
+        line: 12,
+        originalLine: 12,
+        comments: [
+          {
+            id: "c_untrusted",
+            authorLogin: "sourcery-ai[bot]",
+            body: "Addressed in [f41adcf]: Previous defaults carry over\n\nHigh · Previous defaults carry over",
+            bodyDigest: "d_untrusted",
+            path: "src/utils.ts",
+            line: 12,
+            originalLine: 12,
+            commitSha: headSha,
+            createdAt: "2026-10-01T10:00:00Z",
+            updatedAt: "2026-10-01T10:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "gordonpn/merge-verdict",
+      ancestorCommitShas: [],
+      checkRuns,
+      reviewThreads,
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(1);
+
+    const [f1] = result.findings;
+    expect(f1?.isResolved).toBe(false);
+    expect(f1?.isBlocking).toBe(true);
+    expect(f1?.resolvedBy).toBe("fork-contributor");
+  });
+
+  it("rejects non-maintainer human resolution without acknowledged sha", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 14,
+        name: "Sourcery review",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const reviewThreads: GitHubReviewThread[] = [
+      {
+        id: "thread_untrusted_no_sha",
+        isResolved: true,
+        resolvedByLogin: "fork-contributor",
+        isOutdated: false,
+        path: "src/utils.ts",
+        line: 12,
+        originalLine: 12,
+        comments: [
+          {
+            id: "c_untrusted_no_sha",
+            authorLogin: "sourcery-ai[bot]",
+            body: "Previous defaults carry over\n\nHigh · Previous defaults carry over",
+            bodyDigest: "d_untrusted_no_sha",
+            path: "src/utils.ts",
+            line: 12,
+            originalLine: 12,
+            commitSha: headSha,
+            createdAt: "2026-10-01T10:00:00Z",
+            updatedAt: "2026-10-01T10:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "gordonpn/merge-verdict",
+      ancestorCommitShas: [],
+      checkRuns,
+      reviewThreads,
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(1);
+
+    const [f1] = result.findings;
+    expect(f1?.isResolved).toBe(false);
+    expect(f1?.isBlocking).toBe(true);
+    expect(f1?.resolvedBy).toBe("fork-contributor");
+  });
+
+  it("rejects bot resolution without acknowledged sha", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 14,
+        name: "Sourcery review",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const reviewThreads: GitHubReviewThread[] = [
+      {
+        id: "thread_bot_no_sha",
+        isResolved: true,
+        resolvedByLogin: "sourcery-ai[bot]",
+        isOutdated: false,
+        path: "src/utils.ts",
+        line: 12,
+        originalLine: 12,
+        comments: [
+          {
+            id: "c_bot_no_sha",
+            authorLogin: "sourcery-ai[bot]",
+            body: "Previous defaults carry over\n\nHigh · Previous defaults carry over",
+            bodyDigest: "d_bot_no_sha",
+            path: "src/utils.ts",
+            line: 12,
+            originalLine: 12,
+            commitSha: headSha,
+            createdAt: "2026-10-01T10:00:00Z",
+            updatedAt: "2026-10-01T10:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "gordonpn/merge-verdict",
+      ancestorCommitShas: [],
+      checkRuns,
+      reviewThreads,
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(1);
+
+    const [f1] = result.findings;
+    expect(f1?.isResolved).toBe(false);
+    expect(f1?.isBlocking).toBe(true);
+  });
+
+  it("rejects maintainer human resolution when repository is undefined or missing", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 14,
+        name: "Sourcery review",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const reviewThreads: GitHubReviewThread[] = [
+      {
+        id: "thread_maintainer_resolved_no_repo",
+        isResolved: true,
+        resolvedByLogin: "gordonpn",
+        isOutdated: false,
+        path: "src/utils.ts",
+        line: 12,
+        originalLine: 12,
+        comments: [
+          {
+            id: "c_maintainer",
+            authorLogin: "sourcery-ai[bot]",
+            body: "Addressed in [f41adcf]: Previous defaults carry over\n\nHigh · Previous defaults carry over",
+            bodyDigest: "d_maintainer",
+            path: "src/utils.ts",
+            line: 12,
+            originalLine: 12,
+            commitSha: headSha,
+            createdAt: "2026-10-01T10:00:00Z",
+            updatedAt: "2026-10-01T10:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      ancestorCommitShas: [],
+      checkRuns,
+      reviewThreads,
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(1);
+
+    const [f1] = result.findings;
+    expect(f1?.isResolved).toBe(false);
+    expect(f1?.isBlocking).toBe(true);
+    expect(f1?.resolvedBy).toBe("gordonpn");
+  });
+
+  it("rejects bot resolution when acknowledged sha is not in ancestry", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 14,
+        name: "Sourcery review",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: null, text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+
+    const reviewThreads: GitHubReviewThread[] = [
+      {
+        id: "thread_bot_resolved",
+        isResolved: true,
+        resolvedByLogin: "sourcery-ai[bot]",
+        isOutdated: false,
+        path: "src/utils.ts",
+        line: 12,
+        originalLine: 12,
+        comments: [
+          {
+            id: "c_bot",
+            authorLogin: "sourcery-ai[bot]",
+            body: "Addressed in [f41adcf]: Previous defaults carry over\n\nHigh · Previous defaults carry over",
+            bodyDigest: "d_bot",
+            path: "src/utils.ts",
+            line: 12,
+            originalLine: 12,
+            commitSha: headSha,
+            createdAt: "2026-10-01T10:00:00Z",
+            updatedAt: "2026-10-01T10:00:00Z",
+          },
+        ],
+      },
+    ];
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      ancestorCommitShas: [],
+      checkRuns,
+      reviewThreads,
+      reviews: [],
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(1);
+
+    const [f1] = result.findings;
+    expect(f1?.isResolved).toBe(false);
+    expect(f1?.isBlocking).toBe(true);
   });
 
   it("returns APPROVE when all findings are resolved and check run is successful", () => {
