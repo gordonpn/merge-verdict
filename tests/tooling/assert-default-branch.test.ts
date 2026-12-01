@@ -28,6 +28,19 @@ function createCleanRepository(origin = "https://github.com/gordonpn/merge-verdi
   return directory;
 }
 
+function createTrackedRepository(): string {
+  const directory = createCleanRepository();
+  writeFileSync(join(directory, "tracked.txt"), "original");
+  for (const args of [
+    ["add", "tracked.txt"],
+    ["commit", "-m", "Add tracked fixture"],
+    ["update-ref", "refs/remotes/origin/main", "HEAD"],
+  ]) {
+    execFileSync("git", args, { cwd: directory, stdio: "pipe" });
+  }
+  return directory;
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
@@ -35,6 +48,14 @@ afterEach(() => {
 });
 
 describe("assert-default-branch script", () => {
+  it("requires a trusted expected repository even when refs match", () => {
+    const directory = createCleanRepository();
+
+    const result = spawnSync("bash", [scriptPath, "main"], { cwd: directory, encoding: "utf8" });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Expected repository is required");
+  });
   it.each([
     "https://github.com/gordonpn/merge-verdict-attacker.git",
     "https://evil.example/github.com/gordonpn/merge-verdict",
@@ -75,7 +96,24 @@ describe("assert-default-branch script", () => {
     execFileSync("git", ["config", "status.showUntrackedFiles", "no"], { cwd: directory });
     writeFileSync(join(directory, "untracked.txt"), "test");
 
-    const result = spawnSync("bash", [scriptPath, "main"], { cwd: directory, encoding: "utf8" });
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("uncommitted or untracked changes");
+  });
+
+  it.each(["staged", "unstaged"])("rejects %s tracked changes", (state) => {
+    const directory = createTrackedRepository();
+    writeFileSync(join(directory, "tracked.txt"), "changed");
+    if (state === "staged") execFileSync("git", ["add", "tracked.txt"], { cwd: directory });
+
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("uncommitted or untracked changes");
@@ -150,7 +188,10 @@ describe("assert-default-branch script", () => {
     const directory = createCleanRepository();
     execFileSync("git", ["update-ref", "-d", "refs/remotes/origin/main"], { cwd: directory });
 
-    const result = spawnSync("bash", [scriptPath, "main"], { cwd: directory, encoding: "utf8" });
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("Could not resolve origin/main");
@@ -172,8 +213,16 @@ describe("assert-default-branch script", () => {
   it("reports an unborn HEAD", () => {
     const directory = createTempDir();
     execFileSync("git", ["init", "-b", "main"], { cwd: directory, stdio: "pipe" });
+    execFileSync(
+      "git",
+      ["remote", "add", "origin", "https://github.com/gordonpn/merge-verdict.git"],
+      { cwd: directory },
+    );
 
-    const result = spawnSync("bash", [scriptPath, "main"], { cwd: directory, encoding: "utf8" });
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("Could not resolve HEAD to a commit");
@@ -182,7 +231,23 @@ describe("assert-default-branch script", () => {
   it("fails when Git cannot inspect a non-repository directory", () => {
     const directory = createTempDir();
 
-    const result = spawnSync("bash", [scriptPath, "main"], { cwd: directory, encoding: "utf8" });
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Could not read the origin remote URL");
+  });
+
+  it("reports failed Git status inspection instead of accepting a clean checkout", () => {
+    const directory = createCleanRepository();
+
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+      env: { ...process.env, GIT_INDEX_FILE: directory },
+    });
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("Could not inspect working directory");
@@ -198,7 +263,7 @@ describe("assert-default-branch script", () => {
   it("passes when HEAD matches origin/<default_branch>", () => {
     const directory = createCleanRepository();
 
-    const result = spawnSync("bash", [scriptPath, "main"], {
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
       cwd: directory,
       encoding: "utf8",
     });
@@ -209,7 +274,7 @@ describe("assert-default-branch script", () => {
     const directory = createCleanRepository();
     execFileSync("git", ["commit", "--allow-empty", "-m", "Second commit"], { cwd: directory });
 
-    const result = spawnSync("bash", [scriptPath, "main"], {
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
       cwd: directory,
       encoding: "utf8",
     });
@@ -224,7 +289,7 @@ describe("assert-default-branch script", () => {
       encoding: "utf8",
     }).trim();
 
-    const result = spawnSync("bash", [scriptPath, "main", commitSha], {
+    const result = spawnSync("bash", [scriptPath, "main", commitSha, "gordonpn/merge-verdict"], {
       cwd: directory,
       encoding: "utf8",
     });
@@ -236,7 +301,7 @@ describe("assert-default-branch script", () => {
 
     const result = spawnSync(
       "bash",
-      [scriptPath, "main", "0123456789abcdef0123456789abcdef01234567"],
+      [scriptPath, "main", "0123456789abcdef0123456789abcdef01234567", "gordonpn/merge-verdict"],
       {
         cwd: directory,
         encoding: "utf8",
@@ -271,7 +336,7 @@ describe("assert-default-branch script", () => {
     const directory = createCleanRepository();
     writeFileSync(join(directory, "untracked.txt"), "");
 
-    const result = spawnSync("bash", [scriptPath, "main"], {
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
       cwd: directory,
       encoding: "utf8",
     });

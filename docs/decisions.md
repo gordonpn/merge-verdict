@@ -4,7 +4,7 @@ This document records non-obvious engineering and implementation decisions made 
 
 ## 2026-11-30: Keep checkout assertions local and fail closed
 
-- Decision: Compare complete supported GitHub origin URLs, validate supplied commit pins, and force untracked-file inspection. Keep remote fetching outside the assertion and require callers to refresh trusted remote-tracking refs first.
+- Decision: Require an expected repository, compare complete supported GitHub origin URLs, validate supplied commit pins, and force untracked-file inspection. Keep remote fetching outside the assertion and require callers to refresh trusted remote-tracking refs first.
 - Rationale: Substring origins and ignored malformed pins can falsely accept the wrong checkout. Git display preferences must not hide dirty files. A local assertion should not unexpectedly perform authenticated network work or mutate refs.
 - Rejected alternatives: Anchoring only the repository suffix still permits an attacker-controlled host with the expected path; new flags would break the existing positional interface; implicit network fetching adds authentication and mutation requirements to a read-only check.
 - Evidence and limits: Temporary-repository tests reproduce spoofed origin, hidden untracked file, and malformed-pin bypasses. The script validates local metadata, not remote freshness or a repository's configured default branch.

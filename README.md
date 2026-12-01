@@ -100,7 +100,7 @@ packaging are implemented separately. Generated `dist/` artifacts remain ignored
 ## Documentation Index
 
 `scripts/assert-default-branch.sh` checks a clean checkout against a fetched
-remote-tracking default branch, with optional exact repository and commit
+remote-tracking default branch, requiring the expected repository and optionally a commit
 assertions. See [the script contract](docs/default-branch-assertion.md) before
 using it in automation; it does not fetch or establish remote freshness itself.
 

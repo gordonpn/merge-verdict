@@ -28,26 +28,28 @@ elif [ -n "${expected_arg}" ]; then
   exit 1
 fi
 
-if [ -n "${expected_repo}" ]; then
-  if [[ ! "${expected_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-    echo "::error::Expected repository must be an owner/repository slug."
-    exit 1
-  fi
-  if ! origin_url="$(git remote get-url origin 2>/dev/null)"; then
-    echo "::error::Could not read the origin remote URL."
-    exit 1
-  fi
-  case "${origin_url}" in
-    "https://github.com/${expected_repo}"|"https://github.com/${expected_repo}.git"|\
-    "git@github.com:${expected_repo}"|"git@github.com:${expected_repo}.git"|\
-    "ssh://git@github.com/${expected_repo}"|"ssh://git@github.com/${expected_repo}.git")
-      ;;
-    *)
-      echo "::error::Remote origin URL does not match expected repository (${expected_repo})."
-      exit 1
-      ;;
-  esac
+if [ -z "${expected_repo}" ]; then
+  echo "::error::Expected repository is required."
+  exit 1
 fi
+if [[ ! "${expected_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+  echo "::error::Expected repository must be an owner/repository slug."
+  exit 1
+fi
+if ! origin_url="$(git remote get-url origin 2>/dev/null)"; then
+  echo "::error::Could not read the origin remote URL."
+  exit 1
+fi
+case "${origin_url}" in
+  "https://github.com/${expected_repo}"|"https://github.com/${expected_repo}.git"|\
+  "git@github.com:${expected_repo}"|"git@github.com:${expected_repo}.git"|\
+  "ssh://git@github.com/${expected_repo}"|"ssh://git@github.com/${expected_repo}.git")
+    ;;
+  *)
+    echo "::error::Remote origin URL does not match expected repository (${expected_repo})."
+    exit 1
+    ;;
+esac
 
 if ! working_tree="$(git status --porcelain --untracked-files=all)"; then
   echo "::error::Could not inspect working directory."

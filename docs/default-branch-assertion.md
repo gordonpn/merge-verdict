@@ -7,6 +7,9 @@ the second argument defaults to `EXPECTED_ARG`, and the third defaults to
 hexadecimal SHA, or an owner/repository slug when no repository was supplied
 separately. A repository environment default is still checked alongside an
 explicit SHA. Invalid nonempty SHA arguments fail rather than disabling pinning.
+An expected repository is required through either positional argument or
+`EXPECTED_REPOSITORY`; an invocation that only supplies a branch or SHA fails
+because it cannot verify repository identity.
 
 The script requires HEAD to equal the commit stored in
 `refs/remotes/origin/<branch>`, rejects tracked or untracked changes even when Git
