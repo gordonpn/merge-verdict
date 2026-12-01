@@ -138,7 +138,7 @@ describe("automatic verdict workflow routing", () => {
     expect(new Set(producerNames)).toEqual(new Set(declaredWorkflows));
   });
 
-  it("configures event triggers and review gates without fork exclusion", () => {
+  it("configures event triggers, review gates, and trusted checkout verification", () => {
     const raw = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
     const workflow = parse(raw) as {
       on?: {
@@ -152,6 +152,11 @@ describe("automatic verdict workflow routing", () => {
       jobs?: {
         evaluate?: {
           if?: string;
+          steps?: Array<{
+            name?: string;
+            run?: string;
+            env?: Record<string, string>;
+          }>;
         };
       };
     };
@@ -173,7 +178,17 @@ describe("automatic verdict workflow routing", () => {
     expect(workflow.on?.workflow_run?.types).toEqual(["completed"]);
 
     const evaluateIf = workflow.jobs?.evaluate?.if ?? "";
-    expect(evaluateIf).not.toContain("head.repo.full_name == github.repository");
+    expect(evaluateIf).toContain(
+      "((github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment') ||",
+    );
+    expect(evaluateIf).toContain(
+      "github.event.pull_request.head.repo.full_name == github.repository",
+    );
+    expect(evaluateIf).toContain("!endsWith(github.event.comment.user.login, '[bot]')");
+    expect(evaluateIf).toContain("github.event.comment.user.login == github.event.sender.login");
+    expect(evaluateIf).toContain(
+      'contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'), github.event.comment.author_association)',
+    );
     expect(evaluateIf).toContain("github.event_name == 'workflow_run'");
     expect(evaluateIf).toContain("github.event_name == 'check_run'");
     expect(evaluateIf).toContain("github.event.check_run.name != 'merge-verdict'");
@@ -205,12 +220,19 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).toContain(
       "github.event.workflow_run.head_repository.full_name == github.repository",
     );
-    expect(rawWorkflow).toContain(
-      'scripts/assert-default-branch.sh "$DEFAULT_BRANCH" "$EXPECTED_REPOSITORY"',
-    );
     expect(evaluateIf).toContain(
       'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
     );
+
+    const assertStep = (workflow.jobs?.evaluate?.steps ?? []).find(
+      (step) => step.name === "Assert trusted default branch checkout",
+    );
+    expect(assertStep).toBeDefined();
+    expect(assertStep?.run?.trim()).toBe("bash scripts/assert-default-branch.sh");
+    expect(assertStep?.env).toEqual({
+      DEFAULT_BRANCH: ["$", "{{ github.event.repository.default_branch }}"].join(""),
+      EXPECTED_REPOSITORY: ["$", "{{ github.repository }}"].join(""),
+    });
   });
 
   it("evaluates concurrency group expression semantics across edge cases", () => {
@@ -301,9 +323,47 @@ describe("automatic verdict workflow routing", () => {
         expectedPr: null,
       },
       {
-        description: "workflow_run with single PR",
-        payload: { workflow_run: { name: "ci", pull_requests: [{ number: 154 }] } },
+        description: "workflow_run with single PR and matching base repository",
+        payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          workflow_run: {
+            name: "ci",
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
         expectedPr: 154,
+      },
+      {
+        description: "workflow_run missing head_repository",
+        payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          workflow_run: { name: "ci", pull_requests: [{ number: 154 }] },
+        },
+        expectedPr: null,
+      },
+      {
+        description: "workflow_run missing repository",
+        payload: {
+          workflow_run: {
+            name: "ci",
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+        expectedPr: null,
+      },
+      {
+        description: "workflow_run from fork head_repository",
+        payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          workflow_run: {
+            name: "ci",
+            head_repository: { full_name: "attacker/merge-verdict" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+        expectedPr: null,
       },
       {
         description: "workflow_run with unlisted workflow name",
@@ -323,6 +383,16 @@ describe("automatic verdict workflow routing", () => {
       {
         description: "pull_request event",
         payload: { pull_request: { number: 154 } },
+        expectedPr: 154,
+      },
+      {
+        description: "pull_request_review event",
+        payload: { review: { id: 1, state: "commented" }, pull_request: { number: 154 } },
+        expectedPr: 154,
+      },
+      {
+        description: "pull_request_review_comment event",
+        payload: { comment: { id: 2 }, pull_request: { number: 154 } },
         expectedPr: 154,
       },
       {

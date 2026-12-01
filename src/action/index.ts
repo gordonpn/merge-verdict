@@ -339,6 +339,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   }
 
   if (eventName === "pull_request_review") {
+    const action = typeof payload?.action === "string" ? payload.action.trim().toLowerCase() : "";
     const reviewRecord = asRecord(payload?.review);
     const reviewUser = asRecord(reviewRecord?.user);
     const reviewUserType =
@@ -364,8 +365,15 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const senderType =
       typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
     const isActorBot = isBotLogin(actor) || senderType === "bot" || isBotLogin(senderLogin);
+    // Allow human maintainers to dismiss allowlisted bot reviews while still blocking mismatched or unlisted bot relays.
+    const isHumanDismissal =
+      action === "dismissed" &&
+      !isActorBot &&
+      actor.length > 0 &&
+      (senderType === "" || senderType === "user");
     if (
       isBot &&
+      !isHumanDismissal &&
       actor.length > 0 &&
       actor.toLowerCase() !== reviewLogin.toLowerCase() &&
       !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase())
@@ -375,11 +383,13 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored pull_request_review event where actor "${actor}" does not match reviewer bot "${reviewLogin}".`,
       };
     }
-    if (
-      isActorBot &&
+    const isActorUnlistedBot = actor.length > 0 && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase());
+    const isSenderUnlistedBot =
+      senderLogin.length > 0 && !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase());
+    const hasNoAllowedBotIdentity =
       !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase()) &&
-      !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase())
-    ) {
+      !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase());
+    if (isActorBot && (isActorUnlistedBot || isSenderUnlistedBot || hasNoAllowedBotIdentity)) {
       return {
         skipped: true,
         reason: `Ignored pull_request_review event triggered by unlisted bot actor "${actor || senderLogin}".`,
@@ -388,61 +398,24 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   }
 
   if (eventName === "issue_comment" || eventName === "pull_request_review_comment") {
-    const action = typeof payload?.action === "string" ? payload.action.trim().toLowerCase() : "";
     const commentRecord = asRecord(payload?.comment);
+    const commentUser = asRecord(commentRecord?.user);
+    const commentUserType =
+      typeof commentUser?.type === "string" ? commentUser.type.trim().toLowerCase() : "";
     const commentLogin = getNestedString(commentRecord, "user", "login");
     const senderRecord = asRecord(payload?.sender);
     const senderLogin = typeof senderRecord?.login === "string" ? senderRecord.login.trim() : "";
     const senderType =
       typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
-    const senderAssociation =
-      typeof senderRecord?.author_association === "string"
-        ? senderRecord.author_association.trim().toUpperCase()
-        : "";
     const commentAssociation =
       typeof commentRecord?.author_association === "string"
         ? commentRecord.author_association.trim().toUpperCase()
         : "";
-    // When deleting or editing someone else's comment (such as a bot comment),
-    // only the acting sender's association represents the actor's permissions.
-    const effectiveAssociation =
-      senderAssociation ||
-      (senderLogin.length > 0 && commentLogin.toLowerCase() === senderLogin.toLowerCase()
-        ? commentAssociation
-        : "");
-    const isCollaborator =
-      (effectiveAssociation === "OWNER" ||
-        effectiveAssociation === "MEMBER" ||
-        effectiveAssociation === "COLLABORATOR") &&
-      senderType === "user";
-    const isHumanActor =
-      actor.length > 0 &&
-      !isBotLogin(actor) &&
-      senderLogin.length > 0 &&
-      !isBotLogin(senderLogin) &&
-      senderType === "user" &&
-      isCollaborator;
-    // Human deletions of self-bot comments (isSelfBotLogin, encompassing merge-verdict[bot],
-    // github-actions[bot], and dependabot[bot]) refresh both same-repo and fork PRs through
-    // trusted default-branch runner code and API-collected base policy. While any Actions-authored
-    // bot comment deletion by an authenticated collaborator triggers re-evaluation, the surface
-    // is strictly bounded by collaborator authentication (isCollaborator), human sender checks
-    // (isHumanActor), and Actions concurrency limits.
-    // Bot-comment edits and non-self bot comments are excluded from auto-refresh to eliminate evidence injection
-    // and amplification surfaces (see src/collector/pr-agent-provenance.ts); maintainers can delete the comment or use workflow_dispatch.
-    const isBotComment = isBotLogin(commentLogin);
-    const isHumanRefresh = isSelfBotLogin(commentLogin) && action === "deleted" && isHumanActor;
-    if (isBotComment && !isHumanRefresh) {
+    // Reject all bot-authored comments to avoid interactive amplification and evidence mutation surfaces.
+    if (isBotLogin(commentLogin) || commentUserType === "bot") {
       return {
         skipped: true,
         reason: `Ignored ${eventName} event authored by "${commentLogin}".`,
-      };
-    }
-    // Non-collaborator comments are excluded from triggering automated evaluation.
-    if (!senderRecord || !isCollaborator) {
-      return {
-        skipped: true,
-        reason: `Ignored ${eventName} event from non-collaborator "${senderLogin}".`,
       };
     }
     if (
@@ -452,7 +425,23 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     ) {
       return {
         skipped: true,
-        reason: `Ignored ${eventName} event triggered by bot actor "${actor}".`,
+        reason: `Ignored ${eventName} event triggered by bot actor "${actor || senderLogin}".`,
+      };
+    }
+    // GitHub webhook payloads provide server-computed author_association on comments rather than sender objects,
+    // so require same-author sender identity alongside collaborator association on the comment.
+    const isSameAuthor =
+      senderLogin.length > 0 && commentLogin.toLowerCase() === senderLogin.toLowerCase();
+    const isCollaborator =
+      (commentAssociation === "OWNER" ||
+        commentAssociation === "MEMBER" ||
+        commentAssociation === "COLLABORATOR") &&
+      senderType === "user" &&
+      isSameAuthor;
+    if (actor.length === 0 || !senderRecord || !isCollaborator) {
+      return {
+        skipped: true,
+        reason: `Ignored ${eventName} event from non-collaborator "${senderLogin}".`,
       };
     }
   }
@@ -596,8 +585,8 @@ export function extractPullRequestNumber(
       const headRepo = getNestedString(runRecord, "head_repository", "full_name");
       const baseRepo = getNestedString(payload, "repository", "full_name");
       if (
-        headRepo.length > 0 &&
-        baseRepo.length > 0 &&
+        headRepo.length === 0 ||
+        baseRepo.length === 0 ||
         headRepo.toLowerCase() !== baseRepo.toLowerCase()
       ) {
         continue;

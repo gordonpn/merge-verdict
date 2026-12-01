@@ -330,9 +330,31 @@ describe("repository and pull request number extraction", () => {
 
     expect(
       extractPullRequestNumber(undefined, {
-        workflow_run: { name: "ci", pull_requests: [{ number: 88 }] },
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
       }),
     ).toBe(88);
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: { name: "ci", pull_requests: [{ number: 88 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBeNull();
 
     expect(
       extractPullRequestNumber(undefined, {
@@ -370,7 +392,11 @@ describe("repository and pull request number extraction", () => {
     expect(
       extractPullRequestNumber(undefined, {
         check_run: { pull_requests: [{ number: 88 }] },
-        workflow_run: { name: "ci", pull_requests: [{ number: 88 }] },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
       }),
     ).toBe(88);
 
@@ -424,42 +450,38 @@ describe("repository and pull request number extraction", () => {
 
 describe("isSelfTriggeredEvent loop prevention", () => {
   it.each([
-    ["github-actions[bot]", "maintainer", true],
-    ["maintainer", "other-app[bot]", true],
-    ["", "maintainer", true],
-    ["maintainer", undefined, true],
+    ["github-actions[bot]", "maintainer"],
+    ["maintainer", "other-app[bot]"],
+    ["", "maintainer"],
+    ["maintainer", undefined],
   ] as const)(
-    "checks both actor %s and sender %s on bot-comment refreshes",
-    (actor, sender, skipped) => {
+    "skips bot-authored comment actions across actor %s and sender %s",
+    (actor, sender) => {
       expect(
         isSelfTriggeredEvent({
           eventName: "issue_comment",
           actor,
           payload: {
             action: "deleted",
-            ...(sender ? { sender: { login: sender } } : {}),
+            ...(sender ? { sender: { login: sender, type: "User" } } : {}),
             comment: {
               user: { login: "github-actions[bot]" },
               author_association: "COLLABORATOR",
             },
           },
         }).skipped,
-      ).toBe(skipped);
+      ).toBe(true);
     },
   );
 
-  it("allows human sender type User and skips plain-login Bot apps on bot-comment refreshes", () => {
+  it("requires same-author collaborator association on comment.author_association", () => {
     expect(
       isSelfTriggeredEvent({
         eventName: "issue_comment",
         actor: "renovate",
         payload: {
           action: "edited",
-          sender: {
-            login: "renovate",
-            type: "Bot",
-            author_association: "COLLABORATOR",
-          },
+          sender: { login: "renovate", type: "Bot" },
           comment: {
             user: { login: "github-actions[bot]" },
             author_association: "COLLABORATOR",
@@ -468,20 +490,64 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       }).skipped,
     ).toBe(true);
 
+    // Human deletions of bot comments fail closed; maintainers refresh via workflow_dispatch.
     expect(
       isSelfTriggeredEvent({
         eventName: "issue_comment",
         actor: "gordonpn",
         payload: {
           action: "deleted",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
+          sender: { login: "gordonpn", type: "User" },
           comment: {
             user: { login: "github-actions[bot]" },
             author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    // Cross-author deletions of another human comment fail closed because comment.author_association belongs to the author.
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "deleted",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "other-collaborator" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    // Realistic GitHub webhook shape (no sender.author_association): same-author collaborator passes.
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "gordonpn", type: "User" },
+            author_association: "OWNER",
+          },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "gordonpn", type: "User" },
+            author_association: "MEMBER",
           },
         },
       }).skipped,
@@ -493,55 +559,9 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "edited",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
-          comment: {
-            user: { login: "github-actions[bot]" },
-            author_association: "COLLABORATOR",
-          },
-        },
-      }).skipped,
-    ).toBe(true);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "gordonpn",
-        payload: {
-          action: "edited",
-          sender: { login: "gordonpn", type: "User" },
-          comment: { user: { login: "github-actions[bot]" } },
-        },
-      }).skipped,
-    ).toBe(true);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "custom-app",
-        payload: {
-          action: "deleted",
-          sender: { login: "custom-app", type: "Bot" },
-          comment: {
-            user: { login: "github-actions[bot]" },
-            author_association: "COLLABORATOR",
-          },
-        },
-      }).skipped,
-    ).toBe(true);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "gordonpn",
-        payload: {
-          action: "edited",
           sender: { login: "gordonpn" },
           comment: {
-            user: { login: "github-actions[bot]" },
+            user: { login: "gordonpn" },
             author_association: "COLLABORATOR",
           },
         },
@@ -556,7 +576,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
           action: "edited",
           sender: { login: "gordonpn", type: "Organization" },
           comment: {
-            user: { login: "github-actions[bot]" },
+            user: { login: "gordonpn" },
             author_association: "COLLABORATOR",
           },
         },
@@ -568,123 +588,11 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "issue_comment",
         actor: "stranger",
         payload: {
-          action: "edited",
+          action: "created",
           sender: { login: "stranger", type: "User" },
           comment: {
-            user: { login: "github-actions[bot]" },
+            user: { login: "stranger" },
             author_association: "CONTRIBUTOR",
-          },
-        },
-      }).skipped,
-    ).toBe(true);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "gordonpn",
-        payload: {
-          action: "deleted",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
-          comment: {
-            user: { login: "github-actions[bot]" },
-            author_association: "COLLABORATOR",
-          },
-        },
-      }).skipped,
-    ).toBe(false);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "pull_request_review_comment",
-        actor: "gordonpn",
-        payload: {
-          action: "deleted",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
-          comment: {
-            user: { login: "github-actions[bot]" },
-            author_association: "COLLABORATOR",
-          },
-          pull_request: {
-            head: { repo: { full_name: "fork-contributor/merge-verdict" } },
-          },
-          repository: { full_name: "gordonpn/merge-verdict" },
-        },
-      }).skipped,
-    ).toBe(false);
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "gordonpn",
-        payload: {
-          action: "deleted",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-          },
-          comment: {
-            user: { login: "github-actions[bot]" },
-            author_association: "COLLABORATOR",
-          },
-        },
-      }).skipped,
-    ).toBe(true);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "gordonpn",
-        payload: {
-          action: "deleted",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-          },
-          comment: {
-            user: { login: "gordonpn" },
-            author_association: "COLLABORATOR",
-          },
-        },
-      }).skipped,
-    ).toBe(false);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "gordonpn",
-        payload: {
-          action: "deleted",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
-          comment: {
-            user: { login: "github-actions[bot]" },
-          },
-        },
-      }).skipped,
-    ).toBe(false);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "gordonpn",
-        payload: {
-          action: "deleted",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-          },
-          comment: {
-            user: { login: "github-actions[bot]" },
           },
         },
       }).skipped,
@@ -770,16 +678,41 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(
       isSelfTriggeredEvent({
         eventName: "pull_request_review",
-        actor: "evil-app",
+        actor: "gordonpn",
         payload: {
-          sender: { login: "evil-app", type: "Bot" },
+          action: "dismissed",
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "unlisted-relay[bot]",
+        payload: {
+          action: "dismissed",
+          sender: { login: "unlisted-relay[bot]", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai[bot]",
+        payload: {
+          action: "submitted",
+          sender: { login: "unlisted-relay[bot]", type: "Bot" },
           review: { user: { login: "coderabbitai[bot]" } },
         },
       }).skipped,
     ).toBe(true);
   });
 
-  it("skips issue_comment events authored by Merge Verdict or GitHub Actions bots", () => {
+  it("skips issue_comment events authored by bots, cross-author actors, or non-collaborators", () => {
     const result = isSelfTriggeredEvent({
       eventName: "issue_comment",
       actor: "octocat",
@@ -795,11 +728,22 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "pull_request_review_comment",
         actor: "octocat",
         payload: {
-          sender: { login: "octocat", type: "User", author_association: "COLLABORATOR" },
-          comment: { user: { login: "reviewer-human" } },
+          sender: { login: "octocat", type: "User" },
+          comment: { user: { login: "octocat" }, author_association: "COLLABORATOR" },
         },
       }).skipped,
     ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "octocat",
+        payload: {
+          sender: { login: "octocat", type: "User" },
+          comment: { user: { login: "reviewer-human" }, author_association: "COLLABORATOR" },
+        },
+      }).skipped,
+    ).toBe(true);
 
     expect(
       isSelfTriggeredEvent({
@@ -817,30 +761,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "deleted",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
-          comment: {
-            user: { login: "github-actions[bot]" },
-            author_association: "COLLABORATOR",
-          },
-        },
-      }).skipped,
-    ).toBe(false);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "gordonpn",
-        payload: {
-          action: "edited",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
+          sender: { login: "gordonpn", type: "User" },
           comment: {
             user: { login: "github-actions[bot]" },
             author_association: "COLLABORATOR",
@@ -854,52 +775,12 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "issue_comment",
         actor: "gordonpn",
         payload: {
-          action: "deleted",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
+          action: "edited",
+          sender: { login: "gordonpn", type: "User" },
           comment: {
             user: { login: "github-actions[bot]" },
             author_association: "COLLABORATOR",
           },
-        },
-      }).skipped,
-    ).toBe(false);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "github-actions[bot]",
-        payload: {
-          action: "edited",
-          sender: { login: "github-actions[bot]" },
-          comment: { user: { login: "github-actions[bot]" } },
-        },
-      }).skipped,
-    ).toBe(true);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "github-actions[bot]",
-        payload: {
-          action: "deleted",
-          sender: { login: "github-actions[bot]" },
-          comment: { user: { login: "github-actions[bot]" } },
-        },
-      }).skipped,
-    ).toBe(true);
-
-    expect(
-      isSelfTriggeredEvent({
-        eventName: "issue_comment",
-        actor: "other-app[bot]",
-        payload: {
-          action: "edited",
-          sender: { login: "other-app[bot]" },
-          comment: { user: { login: "github-actions[bot]" } },
         },
       }).skipped,
     ).toBe(true);
@@ -959,11 +840,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "created",
-          sender: {
-            login: "gordonpn",
-            type: "User",
-            author_association: "COLLABORATOR",
-          },
+          sender: { login: "gordonpn", type: "User" },
           comment: {
             user: { login: "gordonpn" },
             author_association: "COLLABORATOR",
@@ -978,7 +855,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "stranger",
         payload: {
           action: "created",
-          sender: { login: "stranger", type: "User", author_association: "NONE" },
+          sender: { login: "stranger", type: "User" },
           comment: { user: { login: "stranger" }, author_association: "NONE" },
         },
       }).skipped,
@@ -1339,8 +1216,8 @@ describe("runAction end-to-end orchestration", () => {
     );
   });
 
-  it("refreshes a fork PR after a human deletes a bot conversation comment with only a PR link", async () => {
-    const action = "deleted";
+  it("refreshes a fork PR after a same-author collaborator comment without sender.author_association", async () => {
+    const action = "created";
     const fixture = createPullRequestFixture({ isFork: true });
     const collectPullRequest = vi.fn().mockResolvedValue(fixture);
     const checks = createChecksFixture();
@@ -1359,10 +1236,9 @@ describe("runAction end-to-end orchestration", () => {
         sender: {
           login: "maintainer",
           type: "User",
-          author_association: "COLLABORATOR",
         },
         comment: {
-          user: { login: "github-actions[bot]" },
+          user: { login: "maintainer", type: "User" },
           author_association: "COLLABORATOR",
         },
       }),
