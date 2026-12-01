@@ -32,7 +32,8 @@ function getRepositoryOwner(repository?: string): string | null {
   }
   const parts = repository.trim().split("/");
   const owner = parts[0]?.trim().toLowerCase();
-  return parts.length === 2 && owner && owner.length > 0 ? owner : null;
+  const repo = parts[1]?.trim();
+  return parts.length === 2 && owner && repo ? owner : null;
 }
 
 function isRateLimited(
