@@ -1250,6 +1250,33 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     });
     expect(mismatchedBotSenderResult.skipped).toBe(true);
     expect(mismatchedBotSenderResult.reason).toContain("does not match app");
+
+    const unattributedBotSenderResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "unrelated[bot]",
+      payload: {
+        sender: { login: "unrelated[bot]", type: "Bot" },
+        check_run: {
+          name: "custom-ci / test",
+        },
+      },
+    });
+    expect(unattributedBotSenderResult.skipped).toBe(true);
+    expect(unattributedBotSenderResult.reason).toContain("unattributed");
+
+    const emptySlugBotSenderResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "unrelated[bot]",
+      payload: {
+        sender: { login: "unrelated[bot]", type: "Bot" },
+        check_run: {
+          name: "custom-ci / test",
+          app: { slug: "" },
+        },
+      },
+    });
+    expect(emptySlugBotSenderResult.skipped).toBe(true);
+    expect(emptySlugBotSenderResult.reason).toContain("unattributed");
   });
 
   it("allows pull_request_review events authored by third-party bot reviewers", () => {
@@ -1410,6 +1437,39 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       skipped: true,
       reason: 'Ignored pull_request_review event triggered by unlisted bot actor "unlisted[bot]".',
     });
+
+    for (const reviewAuthor of [
+      { login: "coderabbitai[bot]", type: "Bot" },
+      { login: "reviewer-human", type: "User" },
+    ] as const) {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "pull_request_review",
+          actor: "gordonpn",
+          payload: {
+            action: "dismissed",
+            repository: { full_name: "gordonpn/merge-verdict" },
+            pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+            sender: { login: "gordonpn" },
+            review: { user: reviewAuthor },
+          },
+        }).skipped,
+      ).toBe(true);
+
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "pull_request_review",
+          actor: "unlisted-relay",
+          payload: {
+            action: "dismissed",
+            repository: { full_name: "gordonpn/merge-verdict" },
+            pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+            sender: { login: "unlisted-relay", type: "Bot" },
+            review: { user: reviewAuthor },
+          },
+        }).skipped,
+      ).toBe(true);
+    }
   });
 
   it("rejects a bot actor even when the comment sender is a collaborator", () => {

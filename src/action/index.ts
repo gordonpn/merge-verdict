@@ -314,12 +314,15 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       typeof senderRecord?.login === "string" ? senderRecord.login.trim().toLowerCase() : "";
     const senderType =
       typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
-    if (appSlug.length > 0 && senderType === "bot" && senderLogin.length > 0) {
-      const isMatchingAppSender = senderLogin === appSlug || senderLogin === `${appSlug}[bot]`;
+    if (senderType === "bot") {
+      const isMatchingAppSender =
+        appSlug.length > 0 &&
+        senderLogin.length > 0 &&
+        (senderLogin === appSlug || senderLogin === `${appSlug}[bot]`);
       if (!isMatchingAppSender) {
         return {
           skipped: true,
-          reason: `Ignored check_run event where bot sender "${senderLogin}" does not match app "${appSlug}".`,
+          reason: `Ignored check_run event where bot sender "${senderLogin || actor}" does not match app "${appSlug || "unattributed"}".`,
         };
       }
     }
@@ -399,7 +402,8 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       !actorIsBot &&
       !senderIsBot &&
       actor.length > 0 &&
-      (senderType === "" || senderType === "user");
+      senderLogin.length > 0 &&
+      senderType === "user";
     if (
       isBot &&
       !isHumanDismissal &&
@@ -420,6 +424,12 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       return {
         skipped: true,
         reason: `Ignored pull_request_review event triggered by unlisted bot actor "${offendingLogin}".`,
+      };
+    }
+    if (!isBot && action === "dismissed" && !isHumanDismissal) {
+      return {
+        skipped: true,
+        reason: `Ignored pull_request_review dismissal without verified human sender "${senderLogin || actor}".`,
       };
     }
     if (!isBot && action !== "dismissed") {

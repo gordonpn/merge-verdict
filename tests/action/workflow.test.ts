@@ -188,6 +188,8 @@ describe("automatic verdict workflow routing", () => {
       'contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'), github.event.comment.author_association)',
     );
     expect(evaluateIf).toContain("github.event.action == 'dismissed'");
+    expect(evaluateIf).toContain("github.event.sender.type == 'User'");
+    expect(evaluateIf).toContain("!endsWith(github.event.sender.login, '[bot]')");
     expect(evaluateIf).toContain("github.event.review.user.login == github.event.sender.login");
     expect(evaluateIf).toContain(
       'contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'), github.event.review.author_association)',
@@ -227,6 +229,18 @@ describe("automatic verdict workflow routing", () => {
       'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
     );
 
+    const parsedWorkflowForConcurrency = parse(rawWorkflow) as {
+      jobs?: { evaluate?: { concurrency?: { group?: string } } };
+    };
+    const concurrencyGroup = parsedWorkflowForConcurrency.jobs?.evaluate?.concurrency?.group ?? "";
+    expect(concurrencyGroup).toContain(
+      "github.event.workflow_run.head_repository.full_name == github.repository",
+    );
+    expect(concurrencyGroup).toContain(
+      'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
+    );
+    expect(concurrencyGroup).toContain("github.event.check_run.name != 'merge-verdict'");
+
     const assertStep = (workflow.jobs?.evaluate?.steps ?? []).find(
       (step) => step.name === "Assert trusted default branch checkout",
     );
@@ -239,32 +253,60 @@ describe("automatic verdict workflow routing", () => {
   });
 
   it("evaluates concurrency group expression semantics across edge cases", () => {
+    const allowedWorkflowRuns = new Set([
+      "ci",
+      "coverage",
+      "CodeQL",
+      "DeepSeek Review",
+      "PR-Agent",
+    ]);
     function evaluateConcurrencyGroup(input: {
       inputs?: { pull_request_number?: string | null };
+      repository?: string;
       event?: {
         pull_request?: { number?: number | null };
         issue?: { pull_request?: Record<string, unknown> | null; number?: number | null };
-        check_run?: { pull_requests?: Array<{ number?: number | null }> | null };
-        workflow_run?: { pull_requests?: Array<{ number?: number | null }> | null };
+        check_run?: {
+          name?: string | null;
+          app?: { slug?: string | null } | null;
+          pull_requests?: Array<{ number?: number | null }> | null;
+        };
+        workflow_run?: {
+          name?: string | null;
+          head_repository?: { full_name?: string | null } | null;
+          pull_requests?: Array<{ number?: number | null }> | null;
+        };
       };
       run_id: string;
     }): string {
+      const repoName = input.repository ?? "gordonpn/merge-verdict";
+      const checkRun = input.event?.check_run;
+      const workflowRun = input.event?.workflow_run;
       const prNumber =
         input.inputs?.pull_request_number ||
         input.event?.pull_request?.number ||
         (input.event?.issue?.pull_request != null &&
           input.event?.issue?.number != null &&
           input.event.issue.number) ||
-        (input.event?.check_run?.pull_requests != null &&
-          input.event.check_run.pull_requests[0] != null &&
-          input.event.check_run.pull_requests[0].number != null &&
-          input.event.check_run.pull_requests[1] == null &&
-          input.event.check_run.pull_requests[0].number) ||
-        (input.event?.workflow_run?.pull_requests != null &&
-          input.event.workflow_run.pull_requests[0] != null &&
-          input.event.workflow_run.pull_requests[0].number != null &&
-          input.event.workflow_run.pull_requests[1] == null &&
-          input.event.workflow_run.pull_requests[0].number) ||
+        (checkRun != null &&
+          checkRun.name !== "merge-verdict" &&
+          checkRun.name !== "runner / merge-verdict" &&
+          (checkRun.app == null ||
+            checkRun.app.slug == null ||
+            (checkRun.app.slug !== "github-actions" && checkRun.app.slug !== "GitHub-Actions")) &&
+          checkRun.pull_requests != null &&
+          checkRun.pull_requests[0] != null &&
+          checkRun.pull_requests[0].number != null &&
+          checkRun.pull_requests[1] == null &&
+          checkRun.pull_requests[0].number) ||
+        (workflowRun != null &&
+          workflowRun.head_repository?.full_name === repoName &&
+          allowedWorkflowRuns.has(workflowRun.name ?? "") &&
+          workflowRun.pull_requests != null &&
+          workflowRun.pull_requests[0] != null &&
+          workflowRun.pull_requests[0].number != null &&
+          workflowRun.pull_requests[1] == null &&
+          workflowRun.pull_requests[0].number) ||
         input.run_id;
 
       return `merge-verdict-${prNumber}`;
@@ -299,6 +341,54 @@ describe("automatic verdict workflow routing", () => {
       evaluateConcurrencyGroup({
         run_id: runId,
         event: { check_run: { pull_requests: [{ number: 154 }] } },
+      }),
+    ).toBe("merge-verdict-154");
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: {
+          check_run: {
+            name: "ci / test",
+            app: { slug: "github-actions" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+      }),
+    ).toBe(`merge-verdict-${runId}`);
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: {
+          workflow_run: {
+            name: "unlisted-workflow",
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+      }),
+    ).toBe(`merge-verdict-${runId}`);
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: {
+          workflow_run: {
+            name: "ci",
+            head_repository: { full_name: "attacker/merge-verdict" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+      }),
+    ).toBe(`merge-verdict-${runId}`);
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: {
+          workflow_run: {
+            name: "ci",
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
       }),
     ).toBe("merge-verdict-154");
   });
