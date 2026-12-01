@@ -66,6 +66,10 @@ PR-Agent provenance verification requires `actions: read` in the caller's workfl
 
 The PR-Agent workflow publishes generated review text in a separate comment and records the comment ID and exact body digest from GitHub's posting response. Provenance schema version 2 requires a fresh `/review` run after upgrading; version 1 artifacts are rejected. The extra comment preserves upstream persistent finding state. Run `just test-pr-agent-producer` to verify the publisher and discovery regressions. See [reviewer integrations](docs/reviewer-integrations.md#25-pr-agent) for the trust boundary and failure behavior.
 
+The publisher supports comment-list responses up to 32 MiB. Larger responses fail
+before its separate review comment or provenance is published; see the limits in
+[reviewer integrations](docs/reviewer-integrations.md#25-pr-agent).
+
 ## Contributor Toolchain
 
 The root `.node-version` pins Node.js 24.15.0. With fnm installed, enable

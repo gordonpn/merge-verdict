@@ -4,6 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const EXEC_MAX_BUFFER = 32 * 1024 * 1024;
+
 interface ReviewTarget {
   readonly repository: string;
   readonly pullRequestNumber: number;
@@ -237,7 +239,7 @@ async function main(): Promise<void> {
       "--slurp",
       `repos/${repository}/issues/${target.pullRequestNumber}/comments`,
     ],
-    { encoding: "utf8" },
+    { encoding: "utf8", maxBuffer: EXEC_MAX_BUFFER },
   );
   const parsedPages: unknown = JSON.parse(rawComments);
   if (!Array.isArray(parsedPages)) {

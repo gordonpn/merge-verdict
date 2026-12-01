@@ -30,6 +30,37 @@ function output(overrides: Readonly<Record<string, unknown>> = {}): string {
   });
 }
 
+describe("posting fixture byte limit", () => {
+  it.each([0, 1])("enforces the UTF-8 cap with boundary offset %s", (offset) => {
+    const directory = mkdtempSync(join(tmpdir(), "pr-agent-comments-cap-"));
+    const commentsPath = join(directory, "comments.json");
+    const content = JSON.stringify("é".repeat(5 * 1024 * 1024 - 1 + offset));
+
+    try {
+      writeFileSync(commentsPath, content);
+      const result = spawnSync(
+        process.execPath,
+        [
+          fileURLToPath(new URL("../fixtures/pr-agent/posting-gh.ts", import.meta.url)),
+          "/comments",
+        ],
+        {
+          encoding: "utf8",
+          maxBuffer: 11 * 1024 * 1024,
+          env: { ...process.env, TEST_COMMENTS_PATH: commentsPath },
+        },
+      );
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(offset === 0 ? 0 : 1);
+      expect(Buffer.byteLength(result.stdout)).toBe(offset === 0 ? 10 * 1024 * 1024 : 0);
+      expect(result.stderr.includes("exceeds maximum allowable size")).toBe(offset === 1);
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+});
+
 describe("publishGeneratedReview", () => {
   it("attests only the exact body and ID returned by its posting operation", async () => {
     const post = vi.fn(async (body: string) => ({ id: 101, body }));
@@ -312,4 +343,65 @@ describe("publishGeneratedReview", () => {
       }
     },
   );
+
+  it("processes large comment histories exceeding 1MB without buffer exhaustion", () => {
+    const directory = mkdtempSync(join(tmpdir(), "pr-agent-publisher-large-"));
+    const outputPath = join(directory, "output.jsonl");
+    const provenancePath = join(directory, "provenance.json");
+    const commentsPath = join(directory, "comments.json");
+    symlinkSync(
+      fileURLToPath(new URL("../fixtures/pr-agent/posting-gh.ts", import.meta.url)),
+      join(directory, "gh"),
+    );
+    writeFileSync(outputPath, output());
+    writeFileSync(
+      commentsPath,
+      JSON.stringify([
+        [
+          {
+            user: { login: "someone" },
+            body: "x".repeat(1024 * 1024 + 100),
+          },
+        ],
+      ]),
+    );
+    expect(Buffer.byteLength(readFileSync(commentsPath))).toBeGreaterThan(1024 * 1024);
+
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [fileURLToPath(new URL("../../scripts/publish-pr-agent-review.ts", import.meta.url))],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${directory}${delimiter}${process.env.PATH ?? ""}`,
+            GITHUB_REPOSITORY: context().repository,
+            HEAD_SHA: context().headSha,
+            PR_NUMBER: "1",
+            GITHUB_RUN_ID: "30",
+            GITHUB_RUN_ATTEMPT: "2",
+            PR_AGENT_OUTPUT_PATH: outputPath,
+            PROVENANCE_PATH: provenancePath,
+            TEST_CURRENT_HEAD: context().headSha,
+            TEST_COMMENTS_PATH: commentsPath,
+          },
+        },
+      );
+
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(provenancePath)).toBe(true);
+      const evidence: unknown = JSON.parse(readFileSync(provenancePath, "utf8"));
+      expect(evidence).toMatchObject({
+        schema_version: 2,
+        workflow_path: ".github/workflows/pr-agent.yml",
+        comment_id: 101,
+        head_sha: context().headSha,
+        run_attempt: 2,
+      });
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
 });

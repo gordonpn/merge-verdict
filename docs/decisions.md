@@ -2,6 +2,13 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-11-30: Bound large comment histories and update the trusted publisher pin
+
+- Decision: Keep the comment-list subprocess buffer at 32 MiB and update the workflow's immutable publisher checkout to the committed buffer fix. Responses above that bound fail before the publisher's separate comment or provenance creation; upstream may already have posted its persistent review.
+- Rationale: The existing large-history regression fails with `ENOBUFS` when run against the old pinned publisher, proving that a source fix without a checkout update leaves the hosted failure intact. The test asserts the emitted file exceeds 1 MiB and that the child process launches successfully.
+- Rejected alternatives: Streaming arbitrary histories changes the collection and resource-bound contract beyond this bounded regression fix. An unbounded subprocess buffer removes the explicit memory limit; no evidence requires that expansion.
+- Origin: [Publisher buffer maintenance](https://github.com/gordonpn/merge-verdict/pull/199).
+
 ## 2026-11-30: Keep checkout assertions local and fail closed
 
 - Decision: Require an expected repository, compare complete supported GitHub origin URLs, validate supplied commit pins, and force untracked-file inspection. Keep remote fetching outside the assertion and require callers to refresh trusted remote-tracking refs first.
