@@ -103,6 +103,8 @@ packaging are implemented separately. Generated `dist/` artifacts remain ignored
 
 ## Documentation Index
 
+Sourcery resolution accepts the repository-owner login or a trusted ancestry-matched acknowledgement. Missing or malformed repository coordinates disable the owner exception; see the [verification policy](docs/verification-policy.md) for the trust boundary.
+
 DeepSeek normalization accepts supported heading and standalone bold verdicts, prefers current-head evidence, and preserves unresolved material findings when verdicts conflict. See the [reviewer integration contract](docs/reviewer-integrations.md) for formatting boundaries and fail-closed behavior.
 
 The exported `resolveWorkflowRunPullRequestNumber` helper resolves one unambiguous

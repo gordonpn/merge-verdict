@@ -27,6 +27,7 @@ For the repository workflows' event, identity, credential, and cancellation boun
   - The check run status completed, but no substantive code review was performed on the latest commit.
 - **Merge Verdict Policy Rule**:
   - A `NEUTRAL` conclusion from CodeRabbit must never be treated as verification success.
+  - A completed `SKIPPED` check records that the reviewer did not run. A changes-requested review on the current head or an unresolved blocking finding still blocks under the applicable policy.
   - The adapter parses the comment body or check output for strings such as `Review limit reached` or markers such as `<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->`.
   - When rate-limited, the reviewer state is classified as `RATE_LIMITED` / `INCOMPLETE`.
 
