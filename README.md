@@ -101,6 +101,11 @@ packaging are implemented separately. Generated `dist/` artifacts remain ignored
 
 Sourcery resolution accepts the repository-owner login or a trusted ancestry-matched acknowledgement. Missing or malformed repository coordinates disable the owner exception; see the [verification policy](docs/verification-policy.md) for the trust boundary.
 
+`scripts/assert-default-branch.sh` checks a clean checkout against a fetched
+remote-tracking default branch, requiring the expected repository and optionally a commit
+pin. It checks repository-wide index flags even from a subdirectory. See [the script contract](docs/default-branch-assertion.md) before
+using it in automation; it does not fetch or establish remote freshness itself.
+
 DeepSeek normalization accepts supported heading and standalone bold verdicts, prefers current-head evidence, and preserves unresolved material findings when verdicts conflict. See the [reviewer integration contract](docs/reviewer-integrations.md) for formatting boundaries and fail-closed behavior.
 
 The exported `resolveWorkflowRunPullRequestNumber` helper resolves one unambiguous
