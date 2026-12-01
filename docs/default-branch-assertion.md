@@ -16,6 +16,11 @@ The script requires HEAD to equal the commit stored in
 display settings hide untracked files, and optionally requires the exact supplied
 commit. Detached HEAD is allowed. It exits nonzero on invalid inputs, missing
 refs, failed Git inspection or a mismatch; it does not modify the checkout.
+Superproject index entries marked assume-unchanged or skip-worktree are rejected
+even when their contents are currently clean, so sparse checkouts are unsupported. Dirty
+initialized submodules are checked despite ignore settings. Git-ignored files
+are outside the untracked-file check; callers must initialize required submodules.
+Submodule-internal index flags remain part of the trusted local metadata boundary.
 
 Repository checks accept these exact GitHub remote forms, with optional `.git`:
 `https://github.com/owner/repo`, `git@github.com:owner/repo`, and

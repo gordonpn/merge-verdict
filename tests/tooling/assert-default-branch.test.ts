@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -39,6 +39,32 @@ function createTrackedRepository(): string {
     execFileSync("git", args, { cwd: directory, stdio: "pipe" });
   }
   return directory;
+}
+
+function createSubmoduleRepository(): string {
+  const child = createTrackedRepository();
+  const directory = createCleanRepository();
+  for (const args of [
+    ["-c", "protocol.file.allow=always", "submodule", "add", child, "nested"],
+    ["commit", "-am", "Add submodule fixture"],
+    ["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ["config", "submodule.nested.ignore", "all"],
+  ])
+    execFileSync("git", args, { cwd: directory, stdio: "pipe" });
+  return directory;
+}
+
+function createIndexFailureEnvironment(): NodeJS.ProcessEnv {
+  const directory = createTempDir();
+  const mockGit = join(directory, "git");
+  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  copyFileSync(resolve("tests/fixtures/assert-default-branch/git-index-failure.sh"), mockGit);
+  chmodSync(mockGit, 0o755);
+  return {
+    ...process.env,
+    ASSERT_TEST_REAL_GIT: realGit,
+    PATH: `${directory}:${process.env.PATH ?? ""}`,
+  };
 }
 
 afterEach(() => {
@@ -117,6 +143,50 @@ describe("assert-default-branch script", () => {
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("uncommitted or untracked changes");
+  });
+
+  it.each(["--assume-unchanged", "--skip-worktree"])(
+    "rejects tracked contents hidden by %s",
+    (flag) => {
+      const directory = createTrackedRepository();
+      execFileSync("git", ["update-index", flag, "tracked.txt"], { cwd: directory });
+      writeFileSync(join(directory, "tracked.txt"), "hidden modification");
+
+      const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain("index flags");
+    },
+  );
+
+  it("rejects dirty initialized submodules even when repository configuration hides them", () => {
+    const directory = createSubmoduleRepository();
+    writeFileSync(join(directory, "nested", "tracked.txt"), "hidden modification");
+
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("uncommitted or untracked changes");
+  });
+
+  it("reports index flag inspection failures", () => {
+    const directory = createCleanRepository();
+    const env = createIndexFailureEnvironment();
+
+    const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+      cwd: directory,
+      encoding: "utf8",
+      env,
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Could not inspect the index for hidden flags");
   });
 
   it.each(["abc1234", "invalid-sha", "a".repeat(41)])(

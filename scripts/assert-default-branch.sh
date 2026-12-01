@@ -51,12 +51,21 @@ case "${origin_url}" in
     ;;
 esac
 
-if ! working_tree="$(git status --porcelain --untracked-files=all)"; then
+if ! working_tree="$(git status --porcelain --untracked-files=all --ignore-submodules=none)"; then
   echo "::error::Could not inspect working directory."
   exit 1
 fi
 if [ -n "${working_tree}" ]; then
   echo "::error::Working directory has uncommitted or untracked changes."
+  exit 1
+fi
+
+if ! index_entries="$(git ls-files -v)"; then
+  echo "::error::Could not inspect the index for hidden flags."
+  exit 1
+fi
+if printf '%s\n' "${index_entries}" | LC_ALL=C grep '^[a-zS]' >/dev/null; then
+  echo "::error::Working directory has tracked files hidden by index flags."
   exit 1
 fi
 
