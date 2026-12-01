@@ -67,7 +67,7 @@ describe("automatic verdict workflow routing", () => {
       expect(owningWorkflow).toBeDefined();
       if (owningWorkflow) {
         expect(configuredWorkflows).toContain(owningWorkflow);
-        expect(ALLOWED_WORKFLOW_RUN_NAMES.has(owningWorkflow.toLowerCase())).toBe(true);
+        expect(ALLOWED_WORKFLOW_RUN_NAMES.has(owningWorkflow)).toBe(true);
       }
     }
   });
@@ -75,9 +75,7 @@ describe("automatic verdict workflow routing", () => {
   it("keeps ALLOWED_WORKFLOW_RUN_NAMES in sync with on.workflow_run.workflows", () => {
     const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
     const workflow = parse(rawWorkflow) as WorkflowDefinition;
-    const declaredWorkflows = (workflow.on?.workflow_run?.workflows ?? []).map((name) =>
-      name.toLowerCase(),
-    );
+    const declaredWorkflows = workflow.on?.workflow_run?.workflows ?? [];
     expect(new Set(declaredWorkflows)).toEqual(ALLOWED_WORKFLOW_RUN_NAMES);
   });
 
@@ -313,6 +311,24 @@ describe("automatic verdict workflow routing", () => {
         expectedPr: 154,
       },
       {
+        description: "check_run from github-actions app",
+        payload: {
+          check_run: {
+            name: "ci / test",
+            app: { slug: "github-actions" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+        expectedPr: null,
+      },
+      {
+        description: "check_run for self merge-verdict check",
+        payload: {
+          check_run: { name: "merge-verdict", pull_requests: [{ number: 154 }] },
+        },
+        expectedPr: null,
+      },
+      {
         description: "check_run with empty pull_requests",
         payload: { check_run: { pull_requests: [] } },
         expectedPr: null,
@@ -333,6 +349,18 @@ describe("automatic verdict workflow routing", () => {
           },
         },
         expectedPr: 154,
+      },
+      {
+        description: "workflow_run with mismatched workflow casing",
+        payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          workflow_run: {
+            name: "CI",
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+        expectedPr: null,
       },
       {
         description: "workflow_run missing head_repository",

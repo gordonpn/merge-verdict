@@ -330,6 +330,28 @@ describe("repository and pull request number extraction", () => {
 
     expect(
       extractPullRequestNumber(undefined, {
+        check_run: { name: "merge-verdict", pull_requests: [{ number: 77 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: { name: "runner / merge-verdict", pull_requests: [{ number: 77 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: {
+          name: "ci / test",
+          app: { slug: "github-actions" },
+          pull_requests: [{ number: 77 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
         repository: { full_name: "gordonpn/merge-verdict" },
         workflow_run: {
           name: "ci",
@@ -338,6 +360,17 @@ describe("repository and pull request number extraction", () => {
         },
       }),
     ).toBe(88);
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "CI",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBeNull();
 
     expect(
       extractPullRequestNumber(undefined, {
@@ -698,6 +731,20 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai[bot]",
+        payload: {
+          action: "edited",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "coderabbitai[bot]", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(false);
 
     expect(
       isSelfTriggeredEvent({
@@ -1095,17 +1142,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(selfJobRun.skipped).toBe(true);
     expect(selfJobRun.reason).toContain("runner / merge-verdict");
 
-    for (const name of [
-      "ci",
-      "CI",
-      "coverage",
-      "CodeQL",
-      "codeql",
-      "DeepSeek Review",
-      "deepseek review",
-      "PR-Agent",
-      "pr-agent",
-    ]) {
+    for (const name of ["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]) {
       const parentCiRun = isSelfTriggeredEvent({
         eventName: "workflow_run",
         actor: "octocat",
@@ -1118,6 +1155,22 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       });
       expect(parentCiRun.skipped).toBe(false);
+    }
+
+    for (const mismatchedName of ["CI", "codeql", "pr-agent"]) {
+      const mismatchedRun = isSelfTriggeredEvent({
+        eventName: "workflow_run",
+        actor: "octocat",
+        payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          workflow_run: {
+            name: mismatchedName,
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+          },
+        },
+      });
+      expect(mismatchedRun.skipped).toBe(true);
+      expect(mismatchedRun.reason).toContain("Actions workflows must be allowlisted");
     }
 
     const unlistedRun = isSelfTriggeredEvent({

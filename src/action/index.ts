@@ -46,14 +46,14 @@ export const KNOWN_BOT_LOGINS = new Set([
 
 /**
  * Authoritative workflow names permitted to trigger verification via workflow_run completions.
- * Stored in lower-case for case-insensitive normalization against workflow_run.name payloads.
+ * Stored with exact casing matching `.github/workflows/merge-verdict.yml`.
  */
 export const ALLOWED_WORKFLOW_RUN_NAMES = new Set([
   "ci",
   "coverage",
-  "codeql",
-  "deepseek review",
-  "pr-agent",
+  "CodeQL",
+  "DeepSeek Review",
+  "PR-Agent",
 ]);
 
 /**
@@ -350,7 +350,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored workflow_run event from untrusted or fork repository "${headRepoFullName}". Producer workflows must originate from "${repoFullName}".`,
       };
     }
-    if (!ALLOWED_WORKFLOW_RUN_NAMES.has(normalizedWorkflowName)) {
+    if (!ALLOWED_WORKFLOW_RUN_NAMES.has(workflowName)) {
       return {
         skipped: true,
         reason: `Ignored workflow_run event for "${workflowName}". Actions workflows must be allowlisted.`,
@@ -609,9 +609,20 @@ export function extractPullRequestNumber(
   // Evaluates check_run before workflow_run because check_run payloads carry direct check associations.
   for (const runKey of ["check_run", "workflow_run"] as const) {
     const runRecord = asRecord(payload[runKey]);
-    if (runKey === "workflow_run") {
-      const workflowName =
+    if (runKey === "check_run") {
+      const checkName =
         typeof runRecord?.name === "string" ? runRecord.name.trim().toLowerCase() : "";
+      const appSlug = getNestedString(runRecord, "app", "slug").toLowerCase();
+      if (
+        checkName === "merge-verdict" ||
+        checkName === "runner / merge-verdict" ||
+        appSlug === "github-actions"
+      ) {
+        continue;
+      }
+    }
+    if (runKey === "workflow_run") {
+      const workflowName = typeof runRecord?.name === "string" ? runRecord.name.trim() : "";
       if (!ALLOWED_WORKFLOW_RUN_NAMES.has(workflowName)) {
         continue;
       }
