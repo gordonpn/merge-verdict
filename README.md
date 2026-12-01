@@ -99,6 +99,11 @@ packaging are implemented separately. Generated `dist/` artifacts remain ignored
 
 ## Documentation Index
 
+`scripts/assert-default-branch.sh` checks a clean checkout against a fetched
+remote-tracking default branch, with optional exact repository and commit
+assertions. See [the script contract](docs/default-branch-assertion.md) before
+using it in automation; it does not fetch or establish remote freshness itself.
+
 DeepSeek normalization accepts supported heading and standalone bold verdicts, prefers current-head evidence, and preserves unresolved material findings when verdicts conflict. See the [reviewer integration contract](docs/reviewer-integrations.md) for formatting boundaries and fail-closed behavior.
 
 The exported `resolveWorkflowRunPullRequestNumber` helper resolves one unambiguous
