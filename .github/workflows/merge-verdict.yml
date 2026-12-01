@@ -52,6 +52,12 @@ jobs:
         !endsWith(github.event.comment.user.login, '[bot]') &&
         github.event.comment.user.login == github.event.sender.login &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))) &&
+      (github.event_name != 'pull_request_review' ||
+       github.event.action == 'dismissed' ||
+       endsWith(github.event.review.user.login, '[bot]') ||
+       github.event.review.user.type == 'Bot' ||
+       (github.event.review.user.login == github.event.sender.login &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association))) &&
       ((github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment') ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
       (inputs.pull_request_number != null ||

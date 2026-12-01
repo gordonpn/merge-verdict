@@ -258,18 +258,18 @@ function skipForkReviewEvent(
 ): SelfTriggerResult | null {
   const pullRequestRecord = asRecord(payload?.pull_request);
   const headRecord = asRecord(pullRequestRecord?.head);
-  if (headRecord === null) {
-    return null;
-  }
   const headRepoFullName = getNestedString(headRecord, "repo", "full_name");
   const repoFullName = getNestedString(payload, "repository", "full_name");
   if (
+    pullRequestRecord === null ||
+    headRecord === null ||
     headRepoFullName.length === 0 ||
-    (repoFullName.length > 0 && headRepoFullName.toLowerCase() !== repoFullName.toLowerCase())
+    repoFullName.length === 0 ||
+    headRepoFullName.toLowerCase() !== repoFullName.toLowerCase()
   ) {
     return {
       skipped: true,
-      reason: `Ignored ${eventName} event for fork pull request "${headRepoFullName || "deleted-fork"}". Refresh fork pull requests via pull_request_target, collaborator issue_comment, or workflow_dispatch.`,
+      reason: `Ignored ${eventName} event for fork or unattributed pull request "${headRepoFullName || "deleted-fork"}". Refresh fork pull requests via pull_request_target, collaborator issue_comment, or workflow_dispatch.`,
     };
   }
   return null;
@@ -421,6 +421,30 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         skipped: true,
         reason: `Ignored pull_request_review event triggered by unlisted bot actor "${offendingLogin}".`,
       };
+    }
+    if (!isBot && action !== "dismissed") {
+      const reviewAssociation =
+        typeof reviewRecord?.author_association === "string"
+          ? reviewRecord.author_association.trim().toUpperCase()
+          : "";
+      const isCollaboratorAssociation =
+        reviewAssociation === "OWNER" ||
+        reviewAssociation === "MEMBER" ||
+        reviewAssociation === "COLLABORATOR";
+      const isSameAuthor =
+        senderLogin.length > 0 && reviewLogin.toLowerCase() === senderLogin.toLowerCase();
+      if (
+        actor.length === 0 ||
+        !senderRecord ||
+        senderType !== "user" ||
+        !isSameAuthor ||
+        !isCollaboratorAssociation
+      ) {
+        return {
+          skipped: true,
+          reason: `Ignored pull_request_review event from non-collaborator "${reviewLogin || actor}".`,
+        };
+      }
     }
   }
 
@@ -781,13 +805,11 @@ function isOwnedCheckArtifact(
   const normalizedName = checkRun.name.trim().toLowerCase();
   const normalizedRequired = requiredCheckName.trim().toLowerCase() || "merge-verdict";
   const normalizedAppSlug = (checkRun.appSlug ?? "").trim().toLowerCase();
-  const isActionsOrUnattributed =
-    normalizedAppSlug === "" || normalizedAppSlug === "github-actions";
   if (normalizedName === "runner / merge-verdict") {
-    return isActionsOrUnattributed;
+    return normalizedAppSlug === "github-actions";
   }
   if (normalizedName === "merge-verdict" || normalizedName === normalizedRequired) {
-    return isActionsOrUnattributed || normalizedAppSlug === "merge-verdict";
+    return normalizedAppSlug === "github-actions" || normalizedAppSlug === "merge-verdict";
   }
   return false;
 }

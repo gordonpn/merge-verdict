@@ -187,6 +187,11 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).toContain(
       'contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'), github.event.comment.author_association)',
     );
+    expect(evaluateIf).toContain("github.event.action == 'dismissed'");
+    expect(evaluateIf).toContain("github.event.review.user.login == github.event.sender.login");
+    expect(evaluateIf).toContain(
+      'contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'), github.event.review.author_association)',
+    );
     expect(evaluateIf).toContain("github.event_name == 'workflow_run'");
     expect(evaluateIf).toContain("github.event_name == 'check_run'");
     expect(evaluateIf).toContain("github.event.check_run.name != 'merge-verdict'");

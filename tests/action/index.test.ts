@@ -577,6 +577,8 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "created",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
           sender: { login: "gordonpn", type: "User" },
           comment: {
             user: { login: "gordonpn", type: "User" },
@@ -662,6 +664,8 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       eventName: "pull_request_review",
       actor: "octocat",
       payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
         review: { user: { login: "merge-verdict[bot]" } },
       },
     });
@@ -671,9 +675,95 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(
       isSelfTriggeredEvent({
         eventName: "pull_request_review",
-        actor: "octocat",
+        actor: "reviewer-human",
         payload: {
-          review: { user: { login: "reviewer-human" } },
+          action: "submitted",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "reviewer-human", type: "User" },
+          review: {
+            user: { login: "reviewer-human", type: "User" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "contributor-human",
+        payload: {
+          action: "submitted",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "contributor-human", type: "User" },
+          review: {
+            user: { login: "contributor-human", type: "User" },
+            author_association: "CONTRIBUTOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "contributor-human",
+        payload: {
+          action: "edited",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "contributor-human", type: "User" },
+          review: {
+            user: { login: "contributor-human", type: "User" },
+            author_association: "NONE",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "reviewer-human",
+        payload: {
+          action: "submitted",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "other-user", type: "User" },
+          review: {
+            user: { login: "reviewer-human", type: "User" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "reviewer-human",
+        payload: {
+          action: "submitted",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "reviewer-human", type: "User" },
+          review: { user: { login: "reviewer-human", type: "User" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "gordonpn",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "reviewer-human", type: "User" }, author_association: "NONE" },
         },
       }).skipped,
     ).toBe(false);
@@ -683,6 +773,8 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "pull_request_review",
         actor: "coderabbitai[bot]",
         payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
           review: { user: { login: "coderabbitai[bot]" } },
         },
       }).skipped,
@@ -714,6 +806,8 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         actor: "gordonpn",
         payload: {
           action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
           sender: { login: "gordonpn", type: "User" },
           review: { user: { login: "coderabbitai[bot]" } },
         },
@@ -775,6 +869,8 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "pull_request_review_comment",
         actor: "octocat",
         payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
           sender: { login: "octocat", type: "User" },
           comment: { user: { login: "octocat" }, author_association: "COLLABORATOR" },
         },
@@ -951,6 +1047,54 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       }).skipped,
     ).toBe(false);
 
+    for (const reviewEvent of ["pull_request_review", "pull_request_review_comment"] as const) {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: reviewEvent,
+          actor: "gordonpn",
+          payload: {
+            action: reviewEvent === "pull_request_review" ? "dismissed" : "created",
+            repository: { full_name: "gordonpn/merge-verdict" },
+            pull_request: { head: null },
+            sender: { login: "gordonpn", type: "User" },
+            ...(reviewEvent === "pull_request_review"
+              ? { review: { user: { login: "coderabbitai[bot]" } } }
+              : { comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" } }),
+          },
+        }).skipped,
+      ).toBe(true);
+
+      expect(
+        isSelfTriggeredEvent({
+          eventName: reviewEvent,
+          actor: "gordonpn",
+          payload: {
+            action: reviewEvent === "pull_request_review" ? "dismissed" : "created",
+            repository: { full_name: "gordonpn/merge-verdict" },
+            sender: { login: "gordonpn", type: "User" },
+            ...(reviewEvent === "pull_request_review"
+              ? { review: { user: { login: "coderabbitai[bot]" } } }
+              : { comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" } }),
+          },
+        }).skipped,
+      ).toBe(true);
+
+      expect(
+        isSelfTriggeredEvent({
+          eventName: reviewEvent,
+          actor: "gordonpn",
+          payload: {
+            action: reviewEvent === "pull_request_review" ? "dismissed" : "created",
+            pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+            sender: { login: "gordonpn", type: "User" },
+            ...(reviewEvent === "pull_request_review"
+              ? { review: { user: { login: "coderabbitai[bot]" } } }
+              : { comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" } }),
+          },
+        }).skipped,
+      ).toBe(true);
+    }
+
     expect(
       isSelfTriggeredEvent({
         eventName: "issue_comment",
@@ -1113,6 +1257,8 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       eventName: "pull_request_review",
       actor: "coderabbitai[bot]",
       payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
         review: {
           user: { login: "coderabbitai[bot]" },
         },
@@ -1253,6 +1399,8 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       eventName: "pull_request_review",
       actor: "octocat",
       payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
         review: { user: { login: "octocat", type: "User" } },
         sender: { login: "unlisted[bot]", type: "Bot" },
       },
@@ -2685,5 +2833,70 @@ describe("runAction end-to-end orchestration", () => {
       codeEvidenceSatisfied: true,
     });
     expect(thirdPartyRequiredFailResult.verdict).toBe("FAIL");
+
+    const githubActionsOwnedFixture = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "failure", "github-actions"),
+        ownedCheck("Merge Verdict / policy", null, "github-actions"),
+      ],
+    });
+    const githubActionsOwnedResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(githubActionsOwnedFixture),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(githubActionsOwnedResult.verdict).toBe("PASS");
+    expect(Object.keys(githubActionsOwnedResult.snapshot?.checkRuns ?? {})).toEqual(["ci / test"]);
+
+    const unattributedInitial = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "success", null),
+        ownedCheck("Merge Verdict / policy", "success", null),
+        ownedCheck("runner / merge-verdict", "success", null),
+      ],
+    });
+    const unattributedIncludedResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(unattributedInitial),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(unattributedIncludedResult.verdict).toBe("PASS");
+    expect(Object.keys(unattributedIncludedResult.snapshot?.checkRuns ?? {})).toEqual(
+      expect.arrayContaining([
+        "ci / test",
+        "merge-verdict",
+        "Merge Verdict / policy",
+        "runner / merge-verdict",
+      ]),
+    );
+
+    const unattributedRequiredFailFixture = createPullRequestFixture({
+      policyContent: [
+        "required_checks:",
+        "  - Merge Verdict / policy",
+        "approval:",
+        "  required_check: Merge Verdict / policy",
+      ].join("\n"),
+      checkRuns: [...fixture.checkRuns, ownedCheck("Merge Verdict / policy", "failure", null)],
+    });
+    const unattributedRequiredFailResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(unattributedRequiredFailFixture),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(unattributedRequiredFailResult.verdict).toBe("FAIL");
   });
 });
