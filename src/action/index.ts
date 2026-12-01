@@ -781,10 +781,15 @@ function isOwnedCheckArtifact(
   const normalizedName = checkRun.name.trim().toLowerCase();
   const normalizedRequired = requiredCheckName.trim().toLowerCase() || "merge-verdict";
   const normalizedAppSlug = (checkRun.appSlug ?? "").trim().toLowerCase();
+  const isActionsOrUnattributed =
+    normalizedAppSlug === "" || normalizedAppSlug === "github-actions";
   if (normalizedName === "runner / merge-verdict") {
-    return normalizedAppSlug === "" || normalizedAppSlug === "github-actions";
+    return isActionsOrUnattributed;
   }
-  return normalizedName === "merge-verdict" || normalizedName === normalizedRequired;
+  if (normalizedName === "merge-verdict" || normalizedName === normalizedRequired) {
+    return isActionsOrUnattributed || normalizedAppSlug === "merge-verdict";
+  }
+  return false;
 }
 
 function buildSnapshot(

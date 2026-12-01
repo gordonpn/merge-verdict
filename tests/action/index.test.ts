@@ -2614,5 +2614,76 @@ describe("runAction end-to-end orchestration", () => {
         subject: "merge-verdict",
       }),
     );
+
+    const thirdPartyInitial = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "success", "third-party-ci"),
+        ownedCheck("Merge Verdict / policy", "success", "third-party-ci"),
+        ownedCheck("runner / merge-verdict", "success", "third-party-ci"),
+      ],
+    });
+    const thirdPartyIncludedResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(thirdPartyInitial),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(thirdPartyIncludedResult.verdict).toBe("PASS");
+    expect(Object.keys(thirdPartyIncludedResult.snapshot?.checkRuns ?? {})).toEqual(
+      expect.arrayContaining([
+        "ci / test",
+        "merge-verdict",
+        "Merge Verdict / policy",
+        "runner / merge-verdict",
+      ]),
+    );
+
+    const thirdPartyDrifted = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "failure", "third-party-ci"),
+        ownedCheck("Merge Verdict / policy", "success", "third-party-ci"),
+        ownedCheck("runner / merge-verdict", "success", "third-party-ci"),
+      ],
+    });
+    const thirdPartyDriftResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi
+          .fn()
+          .mockResolvedValueOnce(thirdPartyInitial)
+          .mockResolvedValueOnce(thirdPartyDrifted),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(thirdPartyDriftResult.verdict).toBe("STALE");
+
+    const thirdPartyRequiredFailFixture = createPullRequestFixture({
+      policyContent: [
+        "required_checks:",
+        "  - Merge Verdict / policy",
+        "approval:",
+        "  required_check: Merge Verdict / policy",
+      ].join("\n"),
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("Merge Verdict / policy", "failure", "third-party-ci"),
+      ],
+    });
+    const thirdPartyRequiredFailResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(thirdPartyRequiredFailFixture),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(thirdPartyRequiredFailResult.verdict).toBe("FAIL");
   });
 });
