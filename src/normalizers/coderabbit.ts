@@ -317,6 +317,17 @@ export function normalizeCodeRabbitReviewer(input: NormalizerInput): ReviewerExe
   } else if (checkRun && checkRun.status !== "completed") {
     status = "PENDING";
     verdict = "NONE";
+  } else if (checkRun && checkRun.conclusion === "skipped") {
+    status = "SKIPPED";
+    const currentReviews = reviews.filter(
+      (review) =>
+        review.commitSha === headSha && review.state !== "COMMENTED" && review.state !== "PENDING",
+    );
+    const currentReview = currentReviews[currentReviews.length - 1];
+    verdict =
+      currentReview?.state === "CHANGES_REQUESTED" || hasUnresolvedBlockingFindings
+        ? "CHANGES_REQUESTED"
+        : "NONE";
   } else if (checkRun && checkRun.conclusion !== "success") {
     status = "FAILED";
     verdict =

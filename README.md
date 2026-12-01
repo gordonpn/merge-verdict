@@ -99,6 +99,8 @@ packaging are implemented separately. Generated `dist/` artifacts remain ignored
 
 ## Documentation Index
 
+Sourcery resolution accepts the repository-owner login or a trusted ancestry-matched acknowledgement. Missing or malformed repository coordinates disable the owner exception; see the [verification policy](docs/verification-policy.md) for the trust boundary.
+
 `scripts/assert-default-branch.sh` checks a clean checkout against a fetched
 remote-tracking default branch, requiring the expected repository and optionally a commit
 assertions. See [the script contract](docs/default-branch-assertion.md) before
