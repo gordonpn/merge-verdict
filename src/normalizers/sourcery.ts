@@ -32,7 +32,8 @@ function getRepositoryOwner(repository?: string): string | null {
   }
   const parts = repository.trim().split("/");
   const owner = parts[0]?.trim().toLowerCase();
-  return parts.length === 2 && owner && owner.length > 0 ? owner : null;
+  const repo = parts[1]?.trim();
+  return parts.length === 2 && owner && repo ? owner : null;
 }
 
 function isRateLimited(
@@ -101,7 +102,7 @@ function parseAcknowledgedCommitSha(
   comments: readonly { authorLogin: string | null; body: string }[],
   repoOwner: string | null,
 ): string | undefined {
-  for (const comment of comments) {
+  for (const comment of [...comments].reverse()) {
     const isAllowedAuthor =
       isSourceryAuthor(comment.authorLogin) ||
       Boolean(repoOwner && comment.authorLogin?.trim().toLowerCase() === repoOwner);

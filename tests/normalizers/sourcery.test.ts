@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type {
   GitHubCheckRun,
@@ -5,6 +6,7 @@ import type {
   GitHubPullRequestData,
   GitHubReviewSubmission,
   GitHubReviewThread,
+  GitHubReviewThreadComment,
 } from "../../src/collector/github-collector.js";
 import { parseConfig } from "../../src/config/loader.js";
 import { ReviewerExecutionRecordSchema } from "../../src/models/reviewer.js";
@@ -14,6 +16,161 @@ import { evaluatePolicy } from "../../src/policy/evaluator.js";
 
 describe("normalizeSourceryReviewer", () => {
   const headSha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+
+  function makeResolutionComment(
+    authorLogin: string | null,
+    kind: "finding" | "acknowledgement" | "stale-acknowledgement" = "finding",
+  ): GitHubReviewThreadComment {
+    return {
+      id: kind,
+      authorLogin,
+      body: readFileSync(
+        new URL(`../fixtures/sourcery/resolution-${kind}.md`, import.meta.url),
+        "utf8",
+      ),
+      bodyDigest: kind,
+      path: "src/utils.ts",
+      line: 1,
+      originalLine: 1,
+      commitSha: headSha,
+      originalCommitSha: null,
+      createdAt: "2026-11-30T00:00:00Z",
+      updatedAt: "2026-11-30T00:00:00Z",
+    };
+  }
+
+  function makeResolutionThread(overrides: Partial<GitHubReviewThread> = {}): GitHubReviewThread {
+    return {
+      id: "resolution-thread",
+      isResolved: true,
+      resolvedByLogin: "owner",
+      isOutdated: false,
+      path: "src/utils.ts",
+      line: 1,
+      originalLine: 1,
+      comments: [makeResolutionComment("sourcery-ai[bot]")],
+      ...overrides,
+    };
+  }
+
+  it.each([undefined, "", "owner/", "owner/   ", "/repo", "owner/repo/", "owner/repo/extra"])(
+    "rejects the owner override for missing or malformed repository coordinates: %s",
+    (repository) => {
+      const thread = makeResolutionThread();
+
+      const result = normalizeSourceryReviewer({
+        headSha,
+        ...(repository === undefined ? {} : { repository }),
+        reviewThreads: [thread],
+      });
+
+      expect(result.findings).toEqual([
+        {
+          id: "resolution-thread",
+          reviewerId: "sourcery-ai",
+          threadId: "resolution-thread",
+          title: "Missing boundary validation",
+          description: makeResolutionComment("sourcery-ai[bot]").body,
+          severity: "HIGH",
+          isBlocking: true,
+          isResolved: false,
+          filePath: "src/utils.ts",
+          lineNumber: 1,
+          resolvedBy: "owner",
+        },
+      ]);
+    },
+  );
+
+  it.each(["contributor", null])("ignores ancestry claims from untrusted author %s", (author) => {
+    const thread = makeResolutionThread({
+      resolvedByLogin: "sourcery-ai[bot]",
+      comments: [
+        makeResolutionComment("sourcery-ai[bot]"),
+        makeResolutionComment(author, "acknowledgement"),
+      ],
+    });
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "owner/repo",
+      reviewThreads: [thread],
+    });
+
+    expect(result.findings[0]?.isResolved).toBe(false);
+    expect(result.findings[0]?.isBlocking).toBe(true);
+    expect(result.findings[0]?.acknowledgedCommitSha).toBeUndefined();
+  });
+
+  it.each(["owner", "sourcery-ai[bot]"])(
+    "accepts ancestry claims from trusted author %s",
+    (author) => {
+      const thread = makeResolutionThread({
+        resolvedByLogin: "sourcery-ai[bot]",
+        comments: [
+          makeResolutionComment("sourcery-ai[bot]"),
+          makeResolutionComment(author, "acknowledgement"),
+        ],
+      });
+
+      const result = normalizeSourceryReviewer({
+        headSha,
+        repository: "owner/repo",
+        reviewThreads: [thread],
+      });
+
+      expect(result.findings[0]?.isResolved).toBe(true);
+      expect(result.findings[0]?.isBlocking).toBe(false);
+      expect(result.findings[0]?.acknowledgedCommitSha).toBe("a1b2c3d");
+    },
+  );
+
+  it.each([
+    ["stale-acknowledgement", "acknowledgement", true, "a1b2c3d"],
+    ["acknowledgement", "stale-acknowledgement", false, "deadbee"],
+  ] as const)(
+    "uses the latest trusted acknowledgement after %s then %s",
+    (first, last, resolved, sha) => {
+      const thread = makeResolutionThread({
+        resolvedByLogin: "sourcery-ai[bot]",
+        comments: [
+          makeResolutionComment("sourcery-ai[bot]", first),
+          makeResolutionComment("sourcery-ai[bot]", last),
+        ],
+      });
+
+      const result = normalizeSourceryReviewer({
+        headSha,
+        repository: "owner/repo",
+        reviewThreads: [thread],
+      });
+
+      expect(result.findings[0]?.isResolved).toBe(resolved);
+      expect(result.findings[0]?.isBlocking).toBe(!resolved);
+      expect(result.findings[0]?.acknowledgedCommitSha).toBe(sha);
+      expect(thread.comments.map((comment) => comment.id)).toEqual([first, last]);
+    },
+  );
+
+  it("ignores an untrusted later acknowledgement after a trusted ancestry match", () => {
+    const thread = makeResolutionThread({
+      resolvedByLogin: "sourcery-ai[bot]",
+      comments: [
+        makeResolutionComment("sourcery-ai[bot]", "acknowledgement"),
+        makeResolutionComment("contributor", "stale-acknowledgement"),
+      ],
+    });
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "owner/repo",
+      reviewThreads: [thread],
+    });
+
+    expect(result.findings[0]?.isResolved).toBe(true);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.acknowledgedCommitSha).toBe("a1b2c3d");
+  });
 
   it("exports adapter object matching ReviewerNormalizer interface", () => {
     expect(sourceryNormalizer.reviewerId).toBe("sourcery-ai");
