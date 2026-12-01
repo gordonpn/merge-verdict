@@ -1237,6 +1237,39 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     }
   });
 
+  it("rejects an unlisted bot sender even when the review author is human", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "pull_request_review",
+      actor: "octocat",
+      payload: {
+        review: { user: { login: "octocat", type: "User" } },
+        sender: { login: "unlisted[bot]", type: "Bot" },
+      },
+    });
+
+    expect(result).toEqual({
+      skipped: true,
+      reason: 'Ignored pull_request_review event triggered by unlisted bot actor "octocat".',
+    });
+  });
+
+  it("rejects a bot actor even when the comment sender is a collaborator", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "issue_comment",
+      actor: "unlisted[bot]",
+      payload: {
+        action: "created",
+        sender: { login: "octocat", type: "User" },
+        comment: { user: { login: "octocat" }, author_association: "COLLABORATOR" },
+      },
+    });
+
+    expect(result).toEqual({
+      skipped: true,
+      reason: 'Ignored issue_comment event triggered by bot actor "unlisted[bot]".',
+    });
+  });
+
   it("allows human-triggered workflow_dispatch and third-party check_run events", () => {
     expect(
       isSelfTriggeredEvent({
