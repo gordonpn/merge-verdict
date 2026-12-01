@@ -102,7 +102,7 @@ function parseAcknowledgedCommitSha(
   comments: readonly { authorLogin: string | null; body: string }[],
   repoOwner: string | null,
 ): string | undefined {
-  for (const comment of comments) {
+  for (const comment of [...comments].reverse()) {
     const isAllowedAuthor =
       isSourceryAuthor(comment.authorLogin) ||
       Boolean(repoOwner && comment.authorLogin?.trim().toLowerCase() === repoOwner);

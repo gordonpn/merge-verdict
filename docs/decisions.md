@@ -4,8 +4,8 @@ This document records non-obvious engineering and implementation decisions made 
 
 ## 2026-11-30: Bound Sourcery owner resolution to complete repository coordinates
 
-- Decision: Require both owner and repository name before applying the Sourcery repository-owner resolution exception. Test that untrusted commenters cannot supply ancestry acknowledgements and that Sourcery and the owner can.
-- Rationale: An empty repository name previously allowed an owner override despite incomplete coordinates. The untrusted-author exclusion was untested, leaving a new line uncovered and reducing project coverage.
+- Decision: Require both owner and repository name before applying the Sourcery repository-owner resolution exception. Use the latest acknowledgement from Sourcery or the owner, ignoring untrusted comments without mutating the caller's comment order.
+- Rationale: An empty repository name previously allowed an owner override despite incomplete coordinates. The untrusted-author exclusion was untested, reducing project coverage. Selecting the first acknowledgement also allowed an old SHA to shadow a newer trusted acknowledgement; using the latest one preserves both corrected ancestry and later unproven evidence.
 - Rejected alternatives: Adding collaborator permission lookups would expand the explicitly owner-based policy and exported inputs; weakening coverage thresholds would leave the trust boundary unverified.
 - Evidence and limits: Missing and malformed coordinate cases, trusted and untrusted author controls, existing rebase cases and full coverage checks exercise the boundary. Ancestry membership and owner resolution are policy evidence, not proof of a behavioral fix; organization members do not receive an owner exception.
 - Origin: [Sourcery resolution contract](https://github.com/gordonpn/merge-verdict/issues/194), [review maintenance](https://github.com/gordonpn/merge-verdict/pull/195).

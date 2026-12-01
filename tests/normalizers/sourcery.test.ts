@@ -19,7 +19,7 @@ describe("normalizeSourceryReviewer", () => {
 
   function makeResolutionComment(
     authorLogin: string | null,
-    kind: "finding" | "acknowledgement" = "finding",
+    kind: "finding" | "acknowledgement" | "stale-acknowledgement" = "finding",
   ): GitHubReviewThreadComment {
     return {
       id: kind,
@@ -124,6 +124,53 @@ describe("normalizeSourceryReviewer", () => {
       expect(result.findings[0]?.acknowledgedCommitSha).toBe("a1b2c3d");
     },
   );
+
+  it.each([
+    ["stale-acknowledgement", "acknowledgement", true, "a1b2c3d"],
+    ["acknowledgement", "stale-acknowledgement", false, "deadbee"],
+  ] as const)(
+    "uses the latest trusted acknowledgement after %s then %s",
+    (first, last, resolved, sha) => {
+      const thread = makeResolutionThread({
+        resolvedByLogin: "sourcery-ai[bot]",
+        comments: [
+          makeResolutionComment("sourcery-ai[bot]", first),
+          makeResolutionComment("sourcery-ai[bot]", last),
+        ],
+      });
+
+      const result = normalizeSourceryReviewer({
+        headSha,
+        repository: "owner/repo",
+        reviewThreads: [thread],
+      });
+
+      expect(result.findings[0]?.isResolved).toBe(resolved);
+      expect(result.findings[0]?.isBlocking).toBe(!resolved);
+      expect(result.findings[0]?.acknowledgedCommitSha).toBe(sha);
+      expect(thread.comments.map((comment) => comment.id)).toEqual([first, last]);
+    },
+  );
+
+  it("ignores an untrusted later acknowledgement after a trusted ancestry match", () => {
+    const thread = makeResolutionThread({
+      resolvedByLogin: "sourcery-ai[bot]",
+      comments: [
+        makeResolutionComment("sourcery-ai[bot]", "acknowledgement"),
+        makeResolutionComment("contributor", "stale-acknowledgement"),
+      ],
+    });
+
+    const result = normalizeSourceryReviewer({
+      headSha,
+      repository: "owner/repo",
+      reviewThreads: [thread],
+    });
+
+    expect(result.findings[0]?.isResolved).toBe(true);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.acknowledgedCommitSha).toBe("a1b2c3d");
+  });
 
   it("exports adapter object matching ReviewerNormalizer interface", () => {
     expect(sourceryNormalizer.reviewerId).toBe("sourcery-ai");
