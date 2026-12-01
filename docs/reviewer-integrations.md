@@ -93,6 +93,14 @@ Unknown diagnostic wording remains `FAILED` until its meaning is verified.
 
 ### 2.5. PR-Agent
 
+The trusted publisher's comment-list subprocess has a 32 MiB output limit to
+support histories larger than Node.js's default 1 MiB buffer. Responses above
+that limit fail the publisher before its separate comment or provenance is
+created; upstream may already have posted its persistent review. This
+bounded buffer is not streaming support for arbitrarily large histories. Update
+the workflow's immutable publisher checkout after committing publisher fixes;
+changing the script alone does not update the hosted runtime.
+
 - **Identity**: Repository GitHub Actions workflow (`.github/workflows/pr-agent.yml`) using `docker://pragent/pr-agent` (`The-PR-Agent/pr-agent`).
 - **Runtime Image Pinning**:
   - `.github/workflows/pr-agent.yml` pins the runtime container image by immutable OCI digest (`docker://pragent/pr-agent@sha256:548e894a88071180832b2f4233f734d0acd0db1a879e2fcbaa70bac8b8372ebe`), corresponding to upstream release tag `0.50.0-github_action` built by `The-PR-Agent/pr-agent/.github/workflows/publish.yml@refs/tags/v0.50.0` (verified via SLSA provenance attestation).

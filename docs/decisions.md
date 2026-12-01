@@ -2,6 +2,13 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-11-30: Bound large comment histories and update the trusted publisher pin
+
+- Decision: Keep the comment-list subprocess buffer at 32 MiB and update the workflow's immutable publisher checkout to the committed buffer fix. Responses above that bound fail before the publisher's separate comment or provenance creation; upstream may already have posted its persistent review.
+- Rationale: The existing large-history regression fails with `ENOBUFS` when run against the old pinned publisher, proving that a source fix without a checkout update leaves the hosted failure intact. The test asserts the emitted file exceeds 1 MiB and that the child process launches successfully.
+- Rejected alternatives: Streaming arbitrary histories changes the collection and resource-bound contract beyond this bounded regression fix. An unbounded subprocess buffer removes the explicit memory limit; no evidence requires that expansion.
+- Origin: [Publisher buffer maintenance](https://github.com/gordonpn/merge-verdict/pull/199).
+
 ## 2026-11-28: Enable PR-Agent inline key-issue threads and resolved-thread reconciliation
 
 - Decision: Set `PR_REVIEWER.INLINE_KEY_ISSUES: "true"` and `PR_REVIEWER.MAX_PREVIOUS_FINDINGS_CHARS: "8000"` in `.github/workflows/pr-agent.yml`, leaving `src/normalizers/pr-agent.ts`, `src/policy/evaluator.ts`, and Condition 3 unchanged (no same-head reconciliation path).

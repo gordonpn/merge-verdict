@@ -334,6 +334,7 @@ describe("publishGeneratedReview", () => {
         ],
       ]),
     );
+    expect(Buffer.byteLength(readFileSync(commentsPath))).toBeGreaterThan(1024 * 1024);
 
     try {
       const result = spawnSync(
@@ -357,6 +358,7 @@ describe("publishGeneratedReview", () => {
         },
       );
 
+      expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       expect(existsSync(provenancePath)).toBe(true);
       const evidence: unknown = JSON.parse(readFileSync(provenancePath, "utf8"));
