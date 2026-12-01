@@ -10,7 +10,7 @@ if (process.argv.includes("POST")) {
 } else if (process.argv.some((arg) => arg.includes("/comments"))) {
   if (process.env.TEST_COMMENTS_PATH) {
     const content = readFileSync(process.env.TEST_COMMENTS_PATH, "utf8");
-    if (content.length > 10 * 1024 * 1024) {
+    if (Buffer.byteLength(content) > 10 * 1024 * 1024) {
       throw new Error("Test comments file exceeds maximum allowable size");
     }
     process.stdout.write(content);
