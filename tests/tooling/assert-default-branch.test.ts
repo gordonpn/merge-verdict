@@ -1,11 +1,28 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  execFileSync,
+  type SpawnSyncOptionsWithStringEncoding,
+  type SpawnSyncReturns,
+  spawnSync as spawnSyncProcess,
+} from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 const scriptPath = resolve("scripts/assert-default-branch.sh");
 const temporaryDirectories: string[] = [];
+const scriptEnvironment: NodeJS.ProcessEnv = { ...process.env };
+delete scriptEnvironment.DEFAULT_BRANCH;
+delete scriptEnvironment.EXPECTED_ARG;
+delete scriptEnvironment.EXPECTED_REPOSITORY;
+
+function spawnSync(
+  command: string,
+  args: string[],
+  options: SpawnSyncOptionsWithStringEncoding,
+): SpawnSyncReturns<string> {
+  return spawnSyncProcess(command, args, { env: scriptEnvironment, ...options });
+}
 
 function createTempDir(): string {
   const directory = mkdtempSync(join(tmpdir(), "assert-default-branch-test-"));
@@ -61,7 +78,7 @@ function createIndexFailureEnvironment(): NodeJS.ProcessEnv {
   copyFileSync(resolve("tests/fixtures/assert-default-branch/git-index-failure.sh"), mockGit);
   chmodSync(mockGit, 0o755);
   return {
-    ...process.env,
+    ...scriptEnvironment,
     ASSERT_TEST_REAL_GIT: realGit,
     PATH: `${directory}:${process.env.PATH ?? ""}`,
   };
@@ -74,6 +91,27 @@ afterEach(() => {
 });
 
 describe("assert-default-branch script", () => {
+  it.each([undefined, "--assume-unchanged", "--skip-worktree"])(
+    "inspects the entire repository from a subdirectory with index flag %s",
+    (flag) => {
+      const directory = createTrackedRepository();
+      const nested = join(directory, "nested");
+      mkdirSync(nested);
+      if (flag) {
+        execFileSync("git", ["update-index", flag, "tracked.txt"], { cwd: directory });
+        writeFileSync(join(directory, "tracked.txt"), "hidden modification");
+      }
+
+      const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
+        cwd: nested,
+        encoding: "utf8",
+      });
+
+      expect(result.status).toBe(flag ? 1 : 0);
+      if (flag) expect(result.stdout).toContain("index flags");
+    },
+  );
+
   it("requires a trusted expected repository even when refs match", () => {
     const directory = createCleanRepository();
 
@@ -210,7 +248,7 @@ describe("assert-default-branch script", () => {
     const result = spawnSync("bash", [scriptPath, "main", "abc1234"], {
       cwd: directory,
       encoding: "utf8",
-      env: { ...process.env, EXPECTED_REPOSITORY: "gordonpn/merge-verdict" },
+      env: { ...scriptEnvironment, EXPECTED_REPOSITORY: "gordonpn/merge-verdict" },
     });
 
     expect(result.status).toBe(1);
@@ -224,7 +262,7 @@ describe("assert-default-branch script", () => {
       cwd: directory,
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...scriptEnvironment,
         DEFAULT_BRANCH: "main",
         EXPECTED_REPOSITORY: "gordonpn/merge-verdict",
       },
@@ -316,7 +354,7 @@ describe("assert-default-branch script", () => {
     const result = spawnSync("bash", [scriptPath, "main", "gordonpn/merge-verdict"], {
       cwd: directory,
       encoding: "utf8",
-      env: { ...process.env, GIT_INDEX_FILE: directory },
+      env: { ...scriptEnvironment, GIT_INDEX_FILE: directory },
     });
 
     expect(result.status).toBe(1);

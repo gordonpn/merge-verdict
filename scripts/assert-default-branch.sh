@@ -60,7 +60,7 @@ if [ -n "${working_tree}" ]; then
   exit 1
 fi
 
-if ! index_entries="$(git ls-files -v)"; then
+if ! index_entries="$(git ls-files -v -- ':/')"; then
   echo "::error::Could not inspect the index for hidden flags."
   exit 1
 fi
