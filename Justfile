@@ -19,6 +19,10 @@ check-runtime:
 test:
     pnpm test
 
+# Execute default-branch assertion against isolated local Git repositories
+test-default-branch:
+    pnpm test tests/tooling/assert-default-branch.test.ts
+
 # Verify PR-Agent posting receipts and workflow provenance discovery
 test-pr-agent-producer:
     pnpm test tests/collector/pr-agent-publisher.test.ts tests/collector/pr-agent-provenance.test.ts

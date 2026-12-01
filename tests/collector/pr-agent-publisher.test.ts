@@ -30,6 +30,37 @@ function output(overrides: Readonly<Record<string, unknown>> = {}): string {
   });
 }
 
+describe("posting fixture byte limit", () => {
+  it.each([0, 1])("enforces the UTF-8 cap with boundary offset %s", (offset) => {
+    const directory = mkdtempSync(join(tmpdir(), "pr-agent-comments-cap-"));
+    const commentsPath = join(directory, "comments.json");
+    const content = JSON.stringify("é".repeat(5 * 1024 * 1024 - 1 + offset));
+
+    try {
+      writeFileSync(commentsPath, content);
+      const result = spawnSync(
+        process.execPath,
+        [
+          fileURLToPath(new URL("../fixtures/pr-agent/posting-gh.ts", import.meta.url)),
+          "/comments",
+        ],
+        {
+          encoding: "utf8",
+          maxBuffer: 11 * 1024 * 1024,
+          env: { ...process.env, TEST_COMMENTS_PATH: commentsPath },
+        },
+      );
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(offset === 0 ? 0 : 1);
+      expect(Buffer.byteLength(result.stdout)).toBe(offset === 0 ? 10 * 1024 * 1024 : 0);
+      expect(result.stderr.includes("exceeds maximum allowable size")).toBe(offset === 1);
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+});
+
 describe("publishGeneratedReview", () => {
   it("attests only the exact body and ID returned by its posting operation", async () => {
     const post = vi.fn(async (body: string) => ({ id: 101, body }));
@@ -334,6 +365,7 @@ describe("publishGeneratedReview", () => {
         ],
       ]),
     );
+    expect(Buffer.byteLength(readFileSync(commentsPath))).toBeGreaterThan(1024 * 1024);
 
     try {
       const result = spawnSync(
@@ -357,6 +389,7 @@ describe("publishGeneratedReview", () => {
         },
       );
 
+      expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       expect(existsSync(provenancePath)).toBe(true);
       const evidence: unknown = JSON.parse(readFileSync(provenancePath, "utf8"));

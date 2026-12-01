@@ -2,6 +2,22 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-11-30: Bound large comment histories and update the trusted publisher pin
+
+- Decision: Keep the comment-list subprocess buffer at 32 MiB and update the workflow's immutable publisher checkout to the committed buffer fix. Responses above that bound fail before the publisher's separate comment or provenance creation; upstream may already have posted its persistent review.
+- Rationale: The existing large-history regression fails with `ENOBUFS` when run against the old pinned publisher, proving that a source fix without a checkout update leaves the hosted failure intact. The test asserts the emitted file exceeds 1 MiB and that the child process launches successfully.
+- Rejected alternatives: Streaming arbitrary histories changes the collection and resource-bound contract beyond this bounded regression fix. An unbounded subprocess buffer removes the explicit memory limit; no evidence requires that expansion.
+- Origin: [Publisher buffer maintenance](https://github.com/gordonpn/merge-verdict/pull/199).
+
+## 2026-11-30: Keep checkout assertions local and fail closed
+
+- Decision: Require an expected repository, compare complete supported GitHub origin URLs, validate supplied commit pins, and force untracked-file inspection. Keep remote fetching outside the assertion and require callers to refresh trusted remote-tracking refs first.
+- Rationale: Substring origins and ignored malformed pins can falsely accept the wrong checkout. Git display preferences must not hide dirty files. A local assertion should not unexpectedly perform authenticated network work or mutate refs.
+- Rejected alternatives: Anchoring only the repository suffix still permits an attacker-controlled host with the expected path; new flags would break the existing positional interface; implicit network fetching adds authentication and mutation requirements to a read-only check.
+- Evidence and limits: Temporary-repository tests reproduce spoofed origin, hidden untracked file, and malformed-pin bypasses. The script validates local metadata, not remote freshness or a repository's configured default branch.
+- Cleanliness boundary: Reject assume-unchanged and skip-worktree index entries rather than clear their flags or silently trust hidden contents. Inspect initialized submodule dirtiness despite ignore configuration. Sparse checkouts are unsupported; Git-ignored files and uninitialized submodules are explicitly outside this check.
+- Origin: [Checkout assertion requirement](https://github.com/gordonpn/merge-verdict/issues/196), [assertion pull request](https://github.com/gordonpn/merge-verdict/pull/197).
+
 ## 2026-11-30: Bound Sourcery owner resolution to complete repository coordinates
 
 - Decision: Require both owner and repository name before applying the Sourcery repository-owner resolution exception. Use the latest acknowledgement from Sourcery or the owner, ignoring untrusted comments without mutating the caller's comment order.

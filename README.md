@@ -66,6 +66,10 @@ PR-Agent provenance verification requires `actions: read` in the caller's workfl
 
 The PR-Agent workflow publishes generated review text in a separate comment and records the comment ID and exact body digest from GitHub's posting response. Provenance schema version 2 requires a fresh `/review` run after upgrading; version 1 artifacts are rejected. The extra comment preserves upstream persistent finding state. Run `just test-pr-agent-producer` to verify the publisher and discovery regressions. See [reviewer integrations](docs/reviewer-integrations.md#25-pr-agent) for the trust boundary and failure behavior.
 
+The publisher supports comment-list responses up to 32 MiB. Larger responses fail
+before its separate review comment or provenance is published; see the limits in
+[reviewer integrations](docs/reviewer-integrations.md#25-pr-agent).
+
 ## Contributor Toolchain
 
 The root `.node-version` pins Node.js 24.15.0. With fnm installed, enable
@@ -100,6 +104,11 @@ packaging are implemented separately. Generated `dist/` artifacts remain ignored
 ## Documentation Index
 
 Sourcery resolution accepts the repository-owner login or a trusted ancestry-matched acknowledgement. Missing or malformed repository coordinates disable the owner exception; see the [verification policy](docs/verification-policy.md) for the trust boundary.
+
+`scripts/assert-default-branch.sh` checks a clean checkout against a fetched
+remote-tracking default branch, requiring the expected repository and optionally a commit
+pin. It checks repository-wide index flags even from a subdirectory. See [the script contract](docs/default-branch-assertion.md) before
+using it in automation; it does not fetch or establish remote freshness itself.
 
 DeepSeek normalization accepts supported heading and standalone bold verdicts, prefers current-head evidence, and preserves unresolved material findings when verdicts conflict. See the [reviewer integration contract](docs/reviewer-integrations.md) for formatting boundaries and fail-closed behavior.
 
