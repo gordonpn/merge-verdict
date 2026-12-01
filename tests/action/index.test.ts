@@ -1260,7 +1260,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
 
     expect(result).toEqual({
       skipped: true,
-      reason: 'Ignored pull_request_review event triggered by unlisted bot actor "octocat".',
+      reason: 'Ignored pull_request_review event triggered by unlisted bot actor "unlisted[bot]".',
     });
   });
 
@@ -2497,6 +2497,121 @@ describe("runAction end-to-end orchestration", () => {
       expect.objectContaining({
         status: "completed",
         conclusion: "action_required",
+      }),
+    );
+  });
+
+  it("excludes owned check artifacts from snapshot checkRuns and fingerprint without masking external check drift", async () => {
+    const fixture = createPullRequestFixture();
+    const ownedCheck = (
+      name: string,
+      conclusion: string | null,
+      appSlug: string | null = null,
+    ) => ({
+      id: 90,
+      name,
+      status: conclusion === null ? ("in_progress" as const) : ("completed" as const),
+      conclusion,
+      commitSha: fixture.headSha,
+      detailsUrl: null,
+      appSlug,
+      output: { title: name, summary: null, text: null },
+      startedAt: "2026-11-14T12:00:00Z",
+      completedAt: conclusion === null ? null : "2026-11-14T12:01:00Z",
+    });
+
+    const initialWithOwned = createPullRequestFixture({
+      policyContent: [
+        "required_checks:",
+        "  - ci / test",
+        "approval:",
+        '  required_check: "Merge Verdict / policy"',
+      ].join("\n"),
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "success", "merge-verdict"),
+        ownedCheck("Merge Verdict / policy", null, "merge-verdict"),
+        ownedCheck("runner / merge-verdict", "failure", "github-actions"),
+      ],
+    });
+    const changedOwnedOnly = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "failure", "merge-verdict"),
+        ownedCheck("Merge Verdict / policy", "success", "merge-verdict"),
+        ownedCheck("runner / merge-verdict", "success", "github-actions"),
+      ],
+    });
+
+    const ownedOnlyResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi
+          .fn()
+          .mockResolvedValueOnce(initialWithOwned)
+          .mockResolvedValueOnce(changedOwnedOnly)
+          .mockResolvedValueOnce(changedOwnedOnly),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(ownedOnlyResult.verdict).toBe("PASS");
+    expect(Object.keys(ownedOnlyResult.snapshot?.checkRuns ?? {})).toEqual(["ci / test"]);
+
+    const mutatedExternal = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        {
+          id: 10,
+          name: "ci / test",
+          status: "completed",
+          conclusion: "failure",
+          commitSha: fixture.headSha,
+          detailsUrl: null,
+          output: { title: "ci / test", summary: "Failed", text: null },
+          startedAt: "2026-11-14T12:00:00Z",
+          completedAt: "2026-11-14T12:01:00Z",
+        },
+        ...initialWithOwned.checkRuns.slice(1),
+      ],
+    });
+    const externalDriftResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi
+          .fn()
+          .mockResolvedValueOnce(initialWithOwned)
+          .mockResolvedValueOnce(mutatedExternal),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(externalDriftResult.verdict).toBe("STALE");
+
+    const selfDependencyFixture = createPullRequestFixture({
+      policyContent: [
+        "required_checks:",
+        "  - merge-verdict",
+        "approval:",
+        "  required_check: merge-verdict",
+      ].join("\n"),
+      checkRuns: [...fixture.checkRuns, ownedCheck("merge-verdict", "success", "merge-verdict")],
+    });
+    const selfDependencyResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(selfDependencyFixture),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(selfDependencyResult.verdict).toBe("PENDING");
+    expect(selfDependencyResult.evaluation?.reasons).toContainEqual(
+      expect.objectContaining({
+        condition: 1,
+        outcome: "PENDING",
+        subject: "merge-verdict",
       }),
     );
   });

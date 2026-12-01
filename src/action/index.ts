@@ -391,11 +391,13 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     const senderLogin = typeof senderRecord?.login === "string" ? senderRecord.login.trim() : "";
     const senderType =
       typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
-    const isActorBot = isBotLogin(actor) || senderType === "bot" || isBotLogin(senderLogin);
-    // Allow human maintainers to dismiss allowlisted bot reviews while still blocking mismatched or unlisted bot relays.
+    const actorIsBot = isBotLogin(actor);
+    const senderIsBot = senderType === "bot" || isBotLogin(senderLogin);
+    // GitHub enforces repository write permission on review dismissals; allow direct human dismissals of allowlisted bot reviews.
     const isHumanDismissal =
       action === "dismissed" &&
-      !isActorBot &&
+      !actorIsBot &&
+      !senderIsBot &&
       actor.length > 0 &&
       (senderType === "" || senderType === "user");
     if (
@@ -410,16 +412,14 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored pull_request_review event where actor "${actor}" does not match reviewer bot "${reviewLogin}".`,
       };
     }
-    const isActorUnlistedBot = actor.length > 0 && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase());
-    const isSenderUnlistedBot =
-      senderLogin.length > 0 && !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase());
-    const hasNoAllowedBotIdentity =
-      !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase()) &&
-      !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase());
-    if (isActorBot && (isActorUnlistedBot || isSenderUnlistedBot || hasNoAllowedBotIdentity)) {
+    const actorIsUnlistedBot = actorIsBot && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase());
+    const senderIsUnlistedBot =
+      senderIsBot && !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase());
+    if (actorIsUnlistedBot || senderIsUnlistedBot) {
+      const offendingLogin = actorIsUnlistedBot ? actor : senderLogin || actor;
       return {
         skipped: true,
-        reason: `Ignored pull_request_review event triggered by unlisted bot actor "${actor || senderLogin}".`,
+        reason: `Ignored pull_request_review event triggered by unlisted bot actor "${offendingLogin}".`,
       };
     }
   }
@@ -774,16 +774,36 @@ function formatError(error: unknown): string {
   return sanitizeDiagnostic(error instanceof Error ? error.message : String(error));
 }
 
+function isOwnedCheckArtifact(
+  checkRun: GitHubPullRequestData["checkRuns"][number],
+  requiredCheckName: string,
+): boolean {
+  const normalizedName = checkRun.name.trim().toLowerCase();
+  const normalizedRequired = requiredCheckName.trim().toLowerCase() || "merge-verdict";
+  const normalizedAppSlug = (checkRun.appSlug ?? "").trim().toLowerCase();
+  if (normalizedName === "runner / merge-verdict") {
+    return normalizedAppSlug === "" || normalizedAppSlug === "github-actions";
+  }
+  return normalizedName === "merge-verdict" || normalizedName === normalizedRequired;
+}
+
 function buildSnapshot(
   prData: GitHubPullRequestData,
   capturedAt: string,
+  requiredCheckName: string,
   normalizers?: readonly ReviewerNormalizer[],
 ): ReviewSnapshot {
-  return buildReviewSnapshotFromPullRequest(prData, {
+  const filteredPrData: GitHubPullRequestData = {
+    ...prData,
+    checkRuns: prData.checkRuns.filter(
+      (checkRun) => !isOwnedCheckArtifact(checkRun, requiredCheckName),
+    ),
+  };
+  return buildReviewSnapshotFromPullRequest(filteredPrData, {
     capturedAt,
     ...(normalizers ? { normalizers } : {}),
-    ...(prData.ancestorCommitShas !== undefined
-      ? { ancestorCommitShas: prData.ancestorCommitShas }
+    ...(filteredPrData.ancestorCommitShas !== undefined
+      ? { ancestorCommitShas: filteredPrData.ancestorCommitShas }
       : {}),
   });
 }
@@ -930,7 +950,12 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     collector = options.collector ?? (options.createCollector ?? createGitHubCollector)(token);
     initialPrData = await collector.collectPullRequest(collectInput);
     config = parseConfig(initialPrData.policyContent);
-    snapshot = buildSnapshot(initialPrData, evaluatedAt, options.normalizers);
+    snapshot = buildSnapshot(
+      initialPrData,
+      evaluatedAt,
+      config.approval.requiredCheck,
+      options.normalizers,
+    );
   } catch (error) {
     let diagnostic = formatError(error);
     if (checksClient !== undefined && trustedRepository !== null && trustedHeadSha !== null) {
@@ -978,7 +1003,12 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
 
   try {
     const finalPrData = await collector.collectPullRequest(collectInput);
-    const finalReviewSnapshot = buildSnapshot(finalPrData, evaluatedAt, options.normalizers);
+    const finalReviewSnapshot = buildSnapshot(
+      finalPrData,
+      evaluatedAt,
+      config.approval.requiredCheck,
+      options.normalizers,
+    );
     const collectionDrifted = hasCollectionDrift(initialPrData, finalPrData, trackBodyFreshness);
     finalSnapshot = {
       headSha: finalReviewSnapshot.headSha,
@@ -1034,7 +1064,12 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
         if (hasCollectionDrift(initialPrData, latest, trackBodyFreshness)) {
           return `stale-policy-or-paths:${snapshot.stateFingerprint}`;
         }
-        return buildSnapshot(latest, evaluatedAt, options.normalizers).stateFingerprint;
+        return buildSnapshot(
+          latest,
+          evaluatedAt,
+          config.approval.requiredCheck,
+          options.normalizers,
+        ).stateFingerprint;
       },
     });
     evaluation = { ...evaluation, verdict: publication.verdict };
