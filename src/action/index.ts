@@ -308,23 +308,23 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored check_run event for "${checkName}" from github-actions. Actions workflows refresh via workflow_run.`,
       };
     }
-    // When a bot sender triggers a third-party check_run with an app slug, verify the sender matches the app.
+    if (appSlug === "merge-verdict") {
+      return {
+        skipped: true,
+        reason: `Ignored check_run event for "${checkName}" from merge-verdict app.`,
+      };
+    }
+    // Reject unattributed bot-triggered check_run events while allowing verified third-party Apps whose bot login differs from app.slug.
     const senderRecord = asRecord(payload?.sender);
     const senderLogin =
       typeof senderRecord?.login === "string" ? senderRecord.login.trim().toLowerCase() : "";
     const senderType =
       typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
-    if (senderType === "bot") {
-      const isMatchingAppSender =
-        appSlug.length > 0 &&
-        senderLogin.length > 0 &&
-        (senderLogin === appSlug || senderLogin === `${appSlug}[bot]`);
-      if (!isMatchingAppSender) {
-        return {
-          skipped: true,
-          reason: `Ignored check_run event where bot sender "${senderLogin || actor}" does not match app "${appSlug || "unattributed"}".`,
-        };
-      }
+    if (senderType === "bot" && appSlug.length === 0) {
+      return {
+        skipped: true,
+        reason: `Ignored check_run event from bot sender "${senderLogin || actor}" without an attributed app slug.`,
+      };
     }
   }
 
@@ -396,7 +396,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
     const actorIsBot = isBotLogin(actor);
     const senderIsBot = senderType === "bot" || isBotLogin(senderLogin);
-    // GitHub enforces repository write permission on review dismissals; allow direct human dismissals of allowlisted bot reviews.
+    // GitHub enforces repository write permission on review dismissals; require a verified human sender for all dismissals.
     const isHumanDismissal =
       action === "dismissed" &&
       !actorIsBot &&
@@ -404,56 +404,58 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       actor.length > 0 &&
       senderLogin.length > 0 &&
       senderType === "user";
-    if (
-      isBot &&
-      !isHumanDismissal &&
-      actor.length > 0 &&
-      actor.toLowerCase() !== reviewLogin.toLowerCase() &&
-      !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase())
-    ) {
-      return {
-        skipped: true,
-        reason: `Ignored pull_request_review event where actor "${actor}" does not match reviewer bot "${reviewLogin}".`,
-      };
-    }
-    const actorIsUnlistedBot = actorIsBot && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase());
-    const senderIsUnlistedBot =
-      senderIsBot && !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase());
-    if (actorIsUnlistedBot || senderIsUnlistedBot) {
-      const offendingLogin = actorIsUnlistedBot ? actor : senderLogin || actor;
-      return {
-        skipped: true,
-        reason: `Ignored pull_request_review event triggered by unlisted bot actor "${offendingLogin}".`,
-      };
-    }
-    if (!isBot && action === "dismissed" && !isHumanDismissal) {
-      return {
-        skipped: true,
-        reason: `Ignored pull_request_review dismissal without verified human sender "${senderLogin || actor}".`,
-      };
-    }
-    if (!isBot && action !== "dismissed") {
-      const reviewAssociation =
-        typeof reviewRecord?.author_association === "string"
-          ? reviewRecord.author_association.trim().toUpperCase()
-          : "";
-      const isCollaboratorAssociation =
-        reviewAssociation === "OWNER" ||
-        reviewAssociation === "MEMBER" ||
-        reviewAssociation === "COLLABORATOR";
-      const isSameAuthor =
-        senderLogin.length > 0 && reviewLogin.toLowerCase() === senderLogin.toLowerCase();
+    if (action === "dismissed") {
+      if (!isHumanDismissal) {
+        return {
+          skipped: true,
+          reason: `Ignored pull_request_review dismissal without verified human sender "${senderLogin || actor}".`,
+        };
+      }
+    } else {
       if (
-        actor.length === 0 ||
-        !senderRecord ||
-        senderType !== "user" ||
-        !isSameAuthor ||
-        !isCollaboratorAssociation
+        isBot &&
+        actor.length > 0 &&
+        actor.toLowerCase() !== reviewLogin.toLowerCase() &&
+        !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase())
       ) {
         return {
           skipped: true,
-          reason: `Ignored pull_request_review event from non-collaborator "${reviewLogin || actor}".`,
+          reason: `Ignored pull_request_review event where actor "${actor}" does not match reviewer bot "${reviewLogin}".`,
         };
+      }
+      const actorIsUnlistedBot = actorIsBot && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase());
+      const senderIsUnlistedBot =
+        senderIsBot && !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase());
+      if (actorIsUnlistedBot || senderIsUnlistedBot) {
+        const offendingLogin = actorIsUnlistedBot ? actor : senderLogin || actor;
+        return {
+          skipped: true,
+          reason: `Ignored pull_request_review event triggered by unlisted bot actor "${offendingLogin}".`,
+        };
+      }
+      if (!isBot) {
+        const reviewAssociation =
+          typeof reviewRecord?.author_association === "string"
+            ? reviewRecord.author_association.trim().toUpperCase()
+            : "";
+        const isCollaboratorAssociation =
+          reviewAssociation === "OWNER" ||
+          reviewAssociation === "MEMBER" ||
+          reviewAssociation === "COLLABORATOR";
+        const isSameAuthor =
+          senderLogin.length > 0 && reviewLogin.toLowerCase() === senderLogin.toLowerCase();
+        if (
+          actor.length === 0 ||
+          !senderRecord ||
+          senderType !== "user" ||
+          !isSameAuthor ||
+          !isCollaboratorAssociation
+        ) {
+          return {
+            skipped: true,
+            reason: `Ignored pull_request_review event from non-collaborator "${reviewLogin || actor}".`,
+          };
+        }
       }
     }
   }
@@ -633,9 +635,9 @@ export function extractPullRequestNumber(
     return null;
   }
   if (checkRunPrs && workflowRunPrs && checkRunPrs.length === 1 && workflowRunPrs.length === 1) {
-    const checkPrNum = asRecord(checkRunPrs[0])?.number;
-    const wfPrNum = asRecord(workflowRunPrs[0])?.number;
-    if (checkPrNum !== wfPrNum) {
+    const checkPrNum = parsePositiveSafeInteger(asRecord(checkRunPrs[0])?.number);
+    const wfPrNum = parsePositiveSafeInteger(asRecord(workflowRunPrs[0])?.number);
+    if (checkPrNum === null || wfPrNum === null || checkPrNum !== wfPrNum) {
       return null;
     }
   }

@@ -424,6 +424,28 @@ describe("repository and pull request number extraction", () => {
 
     expect(
       extractPullRequestNumber(undefined, {
+        check_run: { name: "custom-ci / test", pull_requests: [{ number: "88" }] },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBe(88);
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: { name: "custom-ci / test", pull_requests: [{ number: "abc" }] },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
         check_run: { pull_requests: [{ number: 88 }] },
         workflow_run: {
           name: "ci",
@@ -1237,19 +1259,32 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     });
     expect(noAppSlugResult.skipped).toBe(false);
 
-    const mismatchedBotSenderResult = isSelfTriggeredEvent({
+    const thirdPartyDisplayLoginResult = isSelfTriggeredEvent({
       eventName: "check_run",
-      actor: "unrelated-bot",
+      actor: "codecov-commenter",
       payload: {
-        sender: { login: "unrelated-bot", type: "Bot" },
+        sender: { login: "codecov-commenter", type: "Bot" },
         check_run: {
-          name: "custom-ci / test",
-          app: { slug: "verified-app" },
+          name: "codecov/patch",
+          app: { slug: "codecov" },
         },
       },
     });
-    expect(mismatchedBotSenderResult.skipped).toBe(true);
-    expect(mismatchedBotSenderResult.reason).toContain("does not match app");
+    expect(thirdPartyDisplayLoginResult.skipped).toBe(false);
+
+    const mergeVerdictAppCheckResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "merge-verdict[bot]",
+      payload: {
+        sender: { login: "merge-verdict[bot]", type: "Bot" },
+        check_run: {
+          name: "Custom Policy Check",
+          app: { slug: "merge-verdict" },
+        },
+      },
+    });
+    expect(mergeVerdictAppCheckResult.skipped).toBe(true);
+    expect(mergeVerdictAppCheckResult.reason).toContain("from merge-verdict app");
 
     const unattributedBotSenderResult = isSelfTriggeredEvent({
       eventName: "check_run",
@@ -1262,7 +1297,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       },
     });
     expect(unattributedBotSenderResult.skipped).toBe(true);
-    expect(unattributedBotSenderResult.reason).toContain("unattributed");
+    expect(unattributedBotSenderResult.reason).toContain("without an attributed app slug");
 
     const emptySlugBotSenderResult = isSelfTriggeredEvent({
       eventName: "check_run",
@@ -1276,7 +1311,7 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       },
     });
     expect(emptySlugBotSenderResult.skipped).toBe(true);
-    expect(emptySlugBotSenderResult.reason).toContain("unattributed");
+    expect(emptySlugBotSenderResult.reason).toContain("without an attributed app slug");
   });
 
   it("allows pull_request_review events authored by third-party bot reviewers", () => {
@@ -1470,6 +1505,20 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         }).skipped,
       ).toBe(true);
     }
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai[bot]",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "coderabbitai[bot]", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]", type: "Bot" } },
+        },
+      }).skipped,
+    ).toBe(true);
   });
 
   it("rejects a bot actor even when the comment sender is a collaborator", () => {
