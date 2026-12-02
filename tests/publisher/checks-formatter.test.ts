@@ -314,4 +314,34 @@ describe("formatChecksReport", () => {
       "Open thread issue\n\nDetails",
     ]);
   });
+
+  it("reserves report space for Applied waivers even when unresolved findings exceed the row budget", () => {
+    const manyFindings = Array.from({ length: 80 }, (_, index) =>
+      finding({
+        id: `bulk-${index}`,
+        title: `Bulk finding ${index}`,
+        description: "x".repeat(900),
+      }),
+    );
+    const report = formatChecksReport(snapshot(manyFindings), {
+      verdict: "FAIL",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [
+        {
+          targetType: "reviewer",
+          targetId: "other-reviewer",
+          headSha: "b".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Preserved audit trail under heavy findings",
+          commentId: 602,
+          createdAt: evaluatedAt,
+        },
+      ],
+    });
+    expect(report.output.text).toContain("Preserved audit trail under heavy findings");
+    expect(report.output.text).toContain("other-reviewer");
+    expect(report.output.text).toContain("0 waiver rows omitted");
+  });
 });

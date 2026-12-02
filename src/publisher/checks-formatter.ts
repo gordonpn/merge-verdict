@@ -166,14 +166,40 @@ export function formatChecksReport(
     )
     .sort((a, b) => compare(JSON.stringify(a), JSON.stringify(b)));
   let text = `# Merge Verdict: ${settings.verdict}\n\nRepository: ${cell(input.repository)} PR #${input.pullRequestNumber}\n\nHead: ${cell(input.headSha)}\n\nState fingerprint: ${cell(input.stateFingerprint)}\n\nEvaluated at: ${settings.evaluatedAt}\n\n`;
-  // Reserve enough space for all later section headers and three omission notices.
+  // Reserve enough space for all later section headers, three omission notices, and applied waivers.
   const rowBudget = 58000;
+  const waiverHeaders = [
+    "Target Type",
+    "Target",
+    "Commit SHA",
+    "Actor",
+    "Association",
+    "Reason",
+    "Comment ID",
+  ];
+  const waiverRows = sortedWaivers.map((waiver) => [
+    waiver.targetType,
+    waiver.targetId,
+    waiver.headSha,
+    waiver.actor,
+    waiver.authorAssociation,
+    waiver.reason,
+    String(waiver.commentId),
+  ]);
+  const waiverReserveBytes =
+    waiverRows.length === 0
+      ? 0
+      : Buffer.byteLength(
+          `## Applied waivers\n\n${row(waiverHeaders)}${row(waiverHeaders.map(() => "---"))}${waiverRows.map((values) => row(values)).join("")}\n0 waiver rows omitted. Long cells are truncated at 1,000 UTF-8 bytes.\n\n`,
+          "utf8",
+        );
   function section(
     title: string,
     headers: readonly string[],
     rows: readonly ReportCell[][],
     empty: string,
     label: string,
+    budget = Math.max(0, rowBudget - waiverReserveBytes),
   ): void {
     text += `## ${title}\n\n`;
     if (rows.length === 0) {
@@ -184,7 +210,7 @@ export function formatChecksReport(
     let omitted = 0;
     for (const values of rows) {
       const rendered = row(values);
-      if (Buffer.byteLength(text + rendered, "utf8") > rowBudget) omitted++;
+      if (Buffer.byteLength(text + rendered, "utf8") > budget) omitted++;
       else text += rendered;
     }
     text += `\n${omitted} ${label} rows omitted. Long cells are truncated at 1,000 UTF-8 bytes.\n\n`;
@@ -236,21 +262,14 @@ export function formatChecksReport(
     "No unresolved findings",
     "finding",
   );
-  if (sortedWaivers.length > 0) {
+  if (waiverRows.length > 0) {
     section(
       "Applied waivers",
-      ["Target Type", "Target", "Commit SHA", "Actor", "Association", "Reason", "Comment ID"],
-      sortedWaivers.map((waiver) => [
-        waiver.targetType,
-        waiver.targetId,
-        waiver.headSha,
-        waiver.actor,
-        waiver.authorAssociation,
-        waiver.reason,
-        String(waiver.commentId),
-      ]),
+      waiverHeaders,
+      waiverRows,
       "No applied waivers",
       "waiver",
+      rowBudget,
     );
   }
   const annotations = findings.flatMap((finding) => {

@@ -223,8 +223,10 @@ export function parseMaintainerWaivers(
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
       const rawLine = lines[lineIndex] ?? "";
       const trimmed = rawLine.trim();
+      const isIndentedCodeLine = rawLine.startsWith("    ") || /^ {0,3}\t/.test(rawLine);
       if (activeFenceLength > 0) {
         const isClosingFence =
+          !isIndentedCodeLine &&
           trimmed.length >= activeFenceLength &&
           [...trimmed].every((character) => character === activeFenceChar);
         if (isClosingFence) {
@@ -245,7 +247,7 @@ export function parseMaintainerWaivers(
       }
 
       // CommonMark treats >=4 leading spaces or leading tabs (outside 0-3 spaces) as indented code blocks, not fences or commands.
-      if (rawLine.startsWith("    ") || /^ {0,3}\t/.test(rawLine)) {
+      if (isIndentedCodeLine) {
         continue;
       }
 

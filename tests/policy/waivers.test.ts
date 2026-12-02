@@ -235,6 +235,10 @@ describe("parseMaintainerWaivers", () => {
           body: [
             "```/merge-verdict waive reviewer inline-ignore```",
             "    ```markdown",
+            "```",
+            "    ```",
+            `/merge-verdict waive reviewer inside-fenced-indented-closer sha ${HEAD_SHA} --reason Still fenced`,
+            "```",
             `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Still active outside fences`,
           ].join("\n"),
         }),
