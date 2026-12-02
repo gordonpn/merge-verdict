@@ -1141,4 +1141,240 @@ describe("rate-limit timeout exemptions", () => {
     expect(botEval.verdict).toBe("FAIL");
     expect(botEval.appliedWaivers).toEqual([]);
   });
+
+  it("short-circuits long-window rate limits earlier than burst rate limits when configured", () => {
+    const immediate = input();
+    immediate.config.allowAdvisoryExemptions = true;
+    immediate.config.rateLimitTimeoutMinutes = 30;
+    immediate.config.longWindowRateLimitTimeoutMinutes = 0;
+    immediate.snapshot.capturedAt = "2026-11-11T00:00:00Z";
+    reviewer(immediate).status = "RATE_LIMITED";
+    reviewer(immediate).isFresh = false;
+    reviewer(immediate).verdict = "NONE";
+    reviewer(immediate).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(immediate).rateLimitWindow = "long_window";
+
+    expect(evaluatePolicy(immediate)).toMatchObject({
+      verdict: "PASS",
+      exemptedReviewerIds: ["reviewer"],
+    });
+
+    // Future rateLimitedAt still fails closed even with immediate long-window timeout = 0.
+    const futureLongWindow = input();
+    futureLongWindow.config.allowAdvisoryExemptions = true;
+    futureLongWindow.config.rateLimitTimeoutMinutes = 30;
+    futureLongWindow.config.longWindowRateLimitTimeoutMinutes = 0;
+    futureLongWindow.snapshot.capturedAt = "2026-11-11T00:00:00Z";
+    reviewer(futureLongWindow).status = "RATE_LIMITED";
+    reviewer(futureLongWindow).isFresh = false;
+    reviewer(futureLongWindow).verdict = "NONE";
+    reviewer(futureLongWindow).rateLimitedAt = "2026-11-11T00:01:00Z";
+    reviewer(futureLongWindow).rateLimitWindow = "long_window";
+    expect(evaluatePolicy(futureLongWindow).verdict).toBe("PENDING");
+
+    // Burst window continues waiting for full rateLimitTimeoutMinutes.
+    const burst = input();
+    burst.config.allowAdvisoryExemptions = true;
+    burst.config.rateLimitTimeoutMinutes = 30;
+    burst.config.longWindowRateLimitTimeoutMinutes = 0;
+    burst.snapshot.capturedAt = "2026-11-11T00:15:00Z";
+    reviewer(burst).status = "RATE_LIMITED";
+    reviewer(burst).isFresh = false;
+    reviewer(burst).verdict = "NONE";
+    reviewer(burst).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(burst).rateLimitWindow = "burst";
+    expect(evaluatePolicy(burst).verdict).toBe("PENDING");
+
+    // Shorter positive longWindowRateLimitTimeoutMinutes enforces its own boundary.
+    const partialWindow = input();
+    partialWindow.config.allowAdvisoryExemptions = true;
+    partialWindow.config.rateLimitTimeoutMinutes = 30;
+    partialWindow.config.longWindowRateLimitTimeoutMinutes = 5;
+    reviewer(partialWindow).status = "RATE_LIMITED";
+    reviewer(partialWindow).isFresh = false;
+    reviewer(partialWindow).verdict = "NONE";
+    reviewer(partialWindow).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(partialWindow).rateLimitWindow = "long_window";
+    partialWindow.snapshot.capturedAt = "2026-11-11T00:04:59Z";
+    expect(evaluatePolicy(partialWindow).verdict).toBe("PENDING");
+    partialWindow.snapshot.capturedAt = "2026-11-11T00:05:00Z";
+    expect(evaluatePolicy(partialWindow).verdict).toBe("PASS");
+
+    // Active CHANGES_REQUESTED never exempts even under long_window = 0.
+    const changesRequested = input();
+    changesRequested.config.allowAdvisoryExemptions = true;
+    changesRequested.config.rateLimitTimeoutMinutes = 30;
+    changesRequested.config.longWindowRateLimitTimeoutMinutes = 0;
+    changesRequested.snapshot.capturedAt = "2026-11-11T00:00:00Z";
+    reviewer(changesRequested).status = "RATE_LIMITED";
+    reviewer(changesRequested).isFresh = false;
+    reviewer(changesRequested).verdict = "CHANGES_REQUESTED";
+    reviewer(changesRequested).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(changesRequested).rateLimitWindow = "long_window";
+    expect(evaluatePolicy(changesRequested).verdict).toBe("FAIL");
+
+    // Fails closed if unvalidated caller config sets negative longWindowRateLimitTimeoutMinutes.
+    const negativeTimeout = input();
+    negativeTimeout.config.allowAdvisoryExemptions = true;
+    negativeTimeout.config.rateLimitTimeoutMinutes = 30;
+    negativeTimeout.config.longWindowRateLimitTimeoutMinutes = -1;
+    negativeTimeout.snapshot.capturedAt = "2026-11-11T02:00:00Z";
+    reviewer(negativeTimeout).status = "RATE_LIMITED";
+    reviewer(negativeTimeout).isFresh = false;
+    reviewer(negativeTimeout).verdict = "NONE";
+    reviewer(negativeTimeout).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(negativeTimeout).rateLimitWindow = "long_window";
+    expect(evaluatePolicy(negativeTimeout).verdict).toBe("PENDING");
+  });
+
+  it("satisfies Conditions 2 and 5 when fallback reviewer group quorum is met without bypassing findings or CHANGES_REQUESTED", () => {
+    const sha = "e".repeat(40);
+    const makeGroupInput = (minCompleted = 1) => {
+      const value = input();
+      value.config.requiredReviewers = [];
+      value.config.requiredReviewerGroups = [
+        { name: "ai-quorum", reviewers: ["coderabbitai", "deepseek-review"], minCompleted },
+      ];
+      value.snapshot.headSha = sha;
+      check(value).commitSha = sha;
+      value.snapshot.reviewers = {
+        coderabbitai: {
+          reviewerId: "coderabbitai",
+          reviewerName: "CodeRabbit",
+          status: "RATE_LIMITED",
+          evaluatedCommitSha: sha,
+          isFresh: false,
+          verdict: "NONE",
+          rateLimitedAt: "2026-11-11T00:00:00Z",
+          rateLimitWindow: "burst",
+          findings: [],
+          checkRunConclusion: "neutral",
+        },
+        "deepseek-review": {
+          reviewerId: "deepseek-review",
+          reviewerName: "DeepSeek Review",
+          status: "COMPLETED",
+          evaluatedCommitSha: sha,
+          isFresh: true,
+          verdict: "APPROVE",
+          findings: [],
+          checkRunConclusion: "success",
+        },
+      };
+      value.finalSnapshot.headSha = sha;
+      return value;
+    };
+
+    // Fallback DeepSeek completes while CodeRabbit is RATE_LIMITED -> quorum 1/1 passes.
+    const satisfied = makeGroupInput(1);
+    expect(evaluatePolicy(satisfied)).toMatchObject({
+      verdict: "PASS",
+      reasons: [],
+      exemptedReviewerIds: [],
+    });
+
+    // minCompleted: 2 stays PENDING with REVIEWER_GROUP_INCOMPLETE when only 1 completed.
+    const unmetQuorum = makeGroupInput(2);
+    const unmetEval = evaluatePolicy(unmetQuorum);
+    expect(unmetEval.verdict).toBe("PENDING");
+    expect(unmetEval.reasons).toContainEqual({
+      condition: 2,
+      outcome: "PENDING",
+      code: "REVIEWER_GROUP_INCOMPLETE",
+      subject: "ai-quorum",
+    });
+
+    // Stale fallback with minCompleted: 2 emits REVIEWER_GROUP_STALE on Condition 5.
+    const staleFallback = makeGroupInput(2);
+    const rabbit = staleFallback.snapshot.reviewers.coderabbitai;
+    if (rabbit) {
+      rabbit.status = "COMPLETED";
+      rabbit.evaluatedCommitSha = "f".repeat(40);
+      rabbit.isFresh = false;
+    }
+    const staleEval = evaluatePolicy(staleFallback);
+    expect(staleEval.verdict).toBe("PENDING");
+    expect(staleEval.reasons).toContainEqual({
+      condition: 5,
+      outcome: "PENDING",
+      code: "REVIEWER_GROUP_STALE",
+      subject: "ai-quorum",
+    });
+
+    // Active CHANGES_REQUESTED on another group member still fails Condition 4 even when fallback passes.
+    const conflictingDecision = makeGroupInput(1);
+    if (conflictingDecision.snapshot.reviewers.coderabbitai) {
+      conflictingDecision.snapshot.reviewers.coderabbitai.verdict = "CHANGES_REQUESTED";
+    }
+    const decisionEval = evaluatePolicy(conflictingDecision);
+    expect(decisionEval.verdict).toBe("FAIL");
+    expect(decisionEval.reasons).toContainEqual({
+      condition: 4,
+      outcome: "FAIL",
+      code: "CHANGES_REQUESTED",
+      subject: "coderabbitai",
+    });
+
+    // Quorum satisfied via long-window rate-limit exemption when no fallback completed.
+    const exemptedGroup = makeGroupInput(1);
+    exemptedGroup.config.allowAdvisoryExemptions = true;
+    exemptedGroup.config.longWindowRateLimitTimeoutMinutes = 0;
+    exemptedGroup.snapshot.capturedAt = "2026-11-11T00:00:00Z";
+    if (exemptedGroup.snapshot.reviewers.coderabbitai) {
+      exemptedGroup.snapshot.reviewers.coderabbitai.rateLimitedAt = "2026-11-11T00:00:00Z";
+      exemptedGroup.snapshot.reviewers.coderabbitai.rateLimitWindow = "long_window";
+    }
+    if (exemptedGroup.snapshot.reviewers["deepseek-review"]) {
+      exemptedGroup.snapshot.reviewers["deepseek-review"].status = "PENDING";
+      exemptedGroup.snapshot.reviewers["deepseek-review"].isFresh = false;
+      exemptedGroup.snapshot.reviewers["deepseek-review"].verdict = "NONE";
+    }
+    expect(evaluatePolicy(exemptedGroup)).toMatchObject({
+      verdict: "PASS",
+      exemptedReviewerIds: ["coderabbitai"],
+    });
+
+    // Recoverable failure (1 FAILED out of 2 for minCompleted: 1) waits PENDING, not ERROR.
+    const recoverable = makeGroupInput(1);
+    if (recoverable.snapshot.reviewers.coderabbitai) {
+      recoverable.snapshot.reviewers.coderabbitai.status = "FAILED";
+    }
+    if (recoverable.snapshot.reviewers["deepseek-review"]) {
+      recoverable.snapshot.reviewers["deepseek-review"].status = "PENDING";
+      recoverable.snapshot.reviewers["deepseek-review"].isFresh = false;
+      recoverable.snapshot.reviewers["deepseek-review"].verdict = "NONE";
+    }
+    expect(evaluatePolicy(recoverable)).toMatchObject({
+      verdict: "PENDING",
+      reasons: [
+        {
+          condition: 2,
+          outcome: "PENDING",
+          code: "REVIEWER_GROUP_INCOMPLETE",
+          subject: "ai-quorum",
+        },
+        {
+          condition: 5,
+          outcome: "PENDING",
+          code: "REVIEWER_GROUP_STALE",
+          subject: "ai-quorum",
+        },
+      ],
+    });
+
+    // Unrecoverable failures leaving fewer than minCompleted non-FAILED members fail with ERROR.
+    const unrecoverable = makeGroupInput(1);
+    if (unrecoverable.snapshot.reviewers.coderabbitai) {
+      unrecoverable.snapshot.reviewers.coderabbitai.status = "FAILED";
+    }
+    if (unrecoverable.snapshot.reviewers["deepseek-review"]) {
+      unrecoverable.snapshot.reviewers["deepseek-review"].status = "FAILED";
+    }
+    const errorEval = evaluatePolicy(unrecoverable);
+    expect(errorEval.verdict).toBe("ERROR");
+    expect(errorEval.reasons.map((r) => [r.code, r.subject])).toEqual([
+      ["REVIEWER_EXECUTION_FAILED", "coderabbitai"],
+      ["REVIEWER_EXECUTION_FAILED", "deepseek-review"],
+    ]);
+  });
 });

@@ -8,6 +8,7 @@ import type {
 import type { Severity } from "../models/severity.js";
 import type { NormalizerInput, ReviewerNormalizer } from "./types.js";
 import {
+  classifyRateLimitWindow,
   rateLimitCheckTimestamp,
   resolveThreadLineRange,
   stripMarkdownPunctuation,
@@ -48,11 +49,11 @@ function isSubstantiveFreshReview(review: GitHubReviewSubmission, headSha: strin
   return !trimmedBody.includes(CODERABBIT_REPLY_MARKER);
 }
 
-function isRateLimited(
+function findRateLimitText(
   checkRun: GitHubCheckRun | undefined,
   reviews: readonly GitHubReviewSubmission[],
   input: NormalizerInput,
-): boolean {
+): string | null {
   const hasFreshSuccessCheck =
     checkRun?.status === "completed" &&
     checkRun.conclusion === "success" &&
@@ -62,7 +63,7 @@ function isRateLimited(
   );
 
   if (hasFreshSuccessCheck || hasFreshSubstantiveReview) {
-    return false;
+    return null;
   }
 
   if (checkRun?.conclusion === "neutral") {
@@ -70,7 +71,7 @@ function isRateLimited(
       checkRun.output.text ?? ""
     }`;
     if (RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(textToCheck))) {
-      return true;
+      return textToCheck;
     }
   }
 
@@ -90,14 +91,14 @@ function isRateLimited(
       }
     }
     if (
-      comment.body?.includes(RATE_LIMIT_COMMENT_MARKER) ||
+      comment.body.includes(RATE_LIMIT_COMMENT_MARKER) ||
       RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(comment.body ?? ""))
     ) {
-      return true;
+      return comment.body;
     }
   }
 
-  return false;
+  return null;
 }
 
 function parseSeverity(body: string): Severity {
@@ -241,8 +242,10 @@ export function normalizeCodeRabbitReviewer(input: NormalizerInput): ReviewerExe
 
   const isFresh = evaluatedCommitSha === headSha;
 
-  if (isRateLimited(checkRun, reviews, input)) {
+  const rateLimitText = findRateLimitText(checkRun, reviews, input);
+  if (rateLimitText !== null) {
     const rateLimitedAt = rateLimitCheckTimestamp(checkRun, headSha, RATE_LIMIT_PATTERNS);
+    const rateLimitWindow = classifyRateLimitWindow(rateLimitText);
     return {
       reviewerId: "coderabbitai",
       reviewerName: "CodeRabbit",
@@ -252,6 +255,7 @@ export function normalizeCodeRabbitReviewer(input: NormalizerInput): ReviewerExe
       verdict: "NONE",
       summary: "CodeRabbit review limit reached.",
       ...(rateLimitedAt ? { rateLimitedAt } : {}),
+      rateLimitWindow,
       findings: [],
       checkRunConclusion: checkRun?.conclusion ?? "neutral",
     };

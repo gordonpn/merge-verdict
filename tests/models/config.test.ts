@@ -607,4 +607,76 @@ describe("repository .github/merge-verdict.yml policy", () => {
     const config = parseConfig("required_reviewers:\n  - custom-external-reviewer\n");
     expect(config.requiredReviewers).toEqual(["custom-external-reviewer"]);
   });
+
+  it("parses valid required_reviewer_groups and long_window_rate_limit_timeout_minutes", () => {
+    const config = parseConfig(`
+allow_advisory_exemptions: true
+rate_limit_timeout_minutes: 30
+long_window_rate_limit_timeout_minutes: 0
+required_reviewer_groups:
+  - name: ai-quorum
+    min_completed: 2
+    reviewers:
+      - deepseek-review
+      - pr-agent
+      - coderabbitai
+  - reviewers:
+      - sourcery-ai
+`);
+    expect(config.longWindowRateLimitTimeoutMinutes).toBe(0);
+    expect(config.requiredReviewerGroups).toEqual([
+      {
+        name: "ai-quorum",
+        minCompleted: 2,
+        reviewers: ["deepseek-review", "pr-agent", "coderabbitai"],
+      },
+      {
+        minCompleted: 1,
+        reviewers: ["sourcery-ai"],
+      },
+    ]);
+  });
+
+  it("rejects invalid required_reviewer_groups and long_window_rate_limit_timeout_minutes fail-closed", () => {
+    expect(() => parseConfig("required_reviewer_groups:\n  - reviewers: []\n")).toThrow();
+    expect(() =>
+      parseConfig("required_reviewer_groups:\n  - reviewers: [deepseek-review, DeepSeek-Review]\n"),
+    ).toThrow();
+    expect(() =>
+      parseConfig(
+        "required_reviewer_groups:\n  - min_completed: 0\n    reviewers: [deepseek-review]\n",
+      ),
+    ).toThrow();
+    expect(() =>
+      parseConfig(
+        "required_reviewer_groups:\n  - min_completed: 1.5\n    reviewers: [deepseek-review]\n",
+      ),
+    ).toThrow();
+    expect(() =>
+      parseConfig(
+        "required_reviewer_groups:\n  - min_completed: 2\n    reviewers: [deepseek-review]\n",
+      ),
+    ).toThrow();
+    expect(() =>
+      parseConfig(
+        "required_reviewer_groups:\n  - reviewers: [deepseek-review]\n    extra_key: true\n",
+      ),
+    ).toThrow();
+    expect(() =>
+      parseConfig(`
+required_reviewer_groups:
+  - name: Primary
+    reviewers: [deepseek-review]
+  - name: primary
+    reviewers: [pr-agent]
+`),
+    ).toThrow();
+    expect(() => parseConfig("long_window_rate_limit_timeout_minutes: -1\n")).toThrow();
+    expect(() =>
+      parseConfig(`
+rate_limit_timeout_minutes: 15
+long_window_rate_limit_timeout_minutes: 20
+`),
+    ).toThrow();
+  });
 });

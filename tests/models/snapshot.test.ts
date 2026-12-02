@@ -111,6 +111,34 @@ describe("ReviewSnapshotSchema", () => {
     expect(snapshot.stateFingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(snapshot.capturedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
     expect(ReviewSnapshotSchema.parse(snapshot)).toEqual(snapshot);
+
+    const burstFingerprint = computeStateFingerprint({
+      ...validSnapshotInput,
+      reviewers: {
+        coderabbitai: {
+          ...sampleReviewer,
+          status: "RATE_LIMITED",
+          isFresh: false,
+          verdict: "NONE",
+          rateLimitedAt: "2026-12-01T12:00:00Z",
+          rateLimitWindow: "burst",
+        },
+      },
+    });
+    const longWindowFingerprint = computeStateFingerprint({
+      ...validSnapshotInput,
+      reviewers: {
+        coderabbitai: {
+          ...sampleReviewer,
+          status: "RATE_LIMITED",
+          isFresh: false,
+          verdict: "NONE",
+          rateLimitedAt: "2026-12-01T12:00:00Z",
+          rateLimitWindow: "long_window",
+        },
+      },
+    });
+    expect(burstFingerprint).not.toBe(longWindowFingerprint);
   });
 
   it("uses explicitly provided stateFingerprint when specified", () => {

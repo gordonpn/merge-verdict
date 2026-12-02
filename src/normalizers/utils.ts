@@ -1,7 +1,27 @@
 import { z } from "zod";
 import type { GitHubCheckRun } from "../collector/github-collector.js";
+import type { RateLimitWindow } from "../models/reviewer.js";
 
 const IsoDatetimeSchema = z.string().datetime();
+const LONG_WINDOW_RATE_LIMIT_PATTERNS = [
+  /\binsufficient remaining quota\b/i,
+  /\b(?:codex\s+)?usage limits?\b/i,
+  /\breview budget\b/i,
+  /\bfor the last \d+ days?\b/i,
+  /\b(?:daily|weekly|monthly|billing)\s+(?:review\s+)?(?:limit|quota|budget|cycle|period)\b/i,
+  /\b(?:in|for|after|wait)\s+(?:about\s+)?(?:[2-9]|\d{2,})\s+hours?\b/i,
+  /\b(?:in|for|after|wait)\s+(?:about\s+)?\d+\s+(?:days?|weeks?|months?)\b/i,
+  /\bfree limit to reset\b/i,
+];
+
+/** Classifies rate-limit text as a short burst cooldown or a multi-hour/multi-day quota lockout. */
+export function classifyRateLimitWindow(text: string): RateLimitWindow {
+  return LONG_WINDOW_RATE_LIMIT_PATTERNS.some((pattern) =>
+    new RegExp(pattern.source, pattern.flags).test(text),
+  )
+    ? "long_window"
+    : "burst";
+}
 
 /**
  * Strips leading and trailing Markdown formatting punctuation and whitespace from a string.

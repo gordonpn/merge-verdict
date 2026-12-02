@@ -83,6 +83,8 @@ describe("Codex quota provenance", () => {
       verdict: "NONE",
       isFresh: true,
       evaluatedCommitSha: headSha,
+      rateLimitedAt: "2026-11-17T17:49:37Z",
+      rateLimitWindow: "long_window",
       findings: [],
     });
   });

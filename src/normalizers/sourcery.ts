@@ -8,6 +8,7 @@ import type {
 import type { Severity } from "../models/severity.js";
 import type { NormalizerInput, ReviewerNormalizer } from "./types.js";
 import {
+  classifyRateLimitWindow,
   rateLimitCheckTimestamp,
   resolveThreadLineRange,
   stripMarkdownPunctuation,
@@ -36,11 +37,11 @@ function getRepositoryOwner(repository?: string): string | null {
   return parts.length === 2 && owner && repo ? owner : null;
 }
 
-function isRateLimited(
+function findRateLimitText(
   checkRun: GitHubCheckRun | undefined,
   reviews: readonly GitHubReviewSubmission[],
   input: NormalizerInput,
-): boolean {
+): string | null {
   const hasFreshSuccessCheck =
     checkRun?.status === "completed" &&
     checkRun.conclusion === "success" &&
@@ -49,7 +50,7 @@ function isRateLimited(
   const hasFreshReview = latestReview?.commitSha === input.headSha;
 
   if (hasFreshSuccessCheck || hasFreshReview) {
-    return false;
+    return null;
   }
 
   if (checkRun && (checkRun.conclusion === "skipped" || checkRun.conclusion === "neutral")) {
@@ -57,7 +58,7 @@ function isRateLimited(
       checkRun.output.text ?? ""
     }`;
     if (RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(textToCheck))) {
-      return true;
+      return textToCheck;
     }
   }
 
@@ -78,11 +79,11 @@ function isRateLimited(
       }
     }
     if (RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(comment.body ?? ""))) {
-      return true;
+      return comment.body;
     }
   }
 
-  return false;
+  return null;
 }
 
 function parseSeverity(body: string): Severity {
@@ -221,10 +222,13 @@ export function normalizeSourceryReviewer(input: NormalizerInput): ReviewerExecu
   const hasUnresolvedBlockingFindings = findings.some((f) => f.isBlocking && !f.isResolved);
   const isChangesRequested =
     latestReview?.state === "CHANGES_REQUESTED" || hasUnresolvedBlockingFindings;
-  const rateLimited = isRateLimited(checkRun, reviews, input);
+  const rateLimitText = findRateLimitText(checkRun, reviews, input);
+  const rateLimited = rateLimitText !== null;
   const rateLimitedAt = rateLimited
     ? rateLimitCheckTimestamp(checkRun, headSha, RATE_LIMIT_PATTERNS)
     : undefined;
+  const rateLimitWindow =
+    rateLimitText !== null ? classifyRateLimitWindow(rateLimitText) : undefined;
 
   if (rateLimited && (!checkRun || checkRun.commitSha === headSha)) {
     status = "RATE_LIMITED";
@@ -262,6 +266,7 @@ export function normalizeSourceryReviewer(input: NormalizerInput): ReviewerExecu
     isFresh,
     verdict,
     ...(rateLimitedAt ? { rateLimitedAt } : {}),
+    ...(status === "RATE_LIMITED" && rateLimitWindow ? { rateLimitWindow } : {}),
     summary: checkRun?.output.summary ?? undefined,
     findings,
     checkRunConclusion: checkRun?.conclusion ?? null,

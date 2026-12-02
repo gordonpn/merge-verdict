@@ -40,6 +40,21 @@ export const ReviewerVerdictSchema = z.enum(REVIEWER_VERDICTS);
 export type ReviewerVerdict = z.infer<typeof ReviewerVerdictSchema>;
 
 /**
+ * Classification of rate-limit wait horizons for automated reviewers.
+ */
+export const RATE_LIMIT_WINDOWS = ["burst", "long_window"] as const;
+
+/**
+ * Zod schema validating rate-limit window classifications.
+ */
+export const RateLimitWindowSchema = z.enum(RATE_LIMIT_WINDOWS);
+
+/**
+ * Rate-limit duration classification.
+ */
+export type RateLimitWindow = z.infer<typeof RateLimitWindowSchema>;
+
+/**
  * Zod schema validating a reviewer execution record.
  */
 export const ReviewerExecutionRecordSchema = z.object({
@@ -51,6 +66,7 @@ export const ReviewerExecutionRecordSchema = z.object({
   verdict: ReviewerVerdictSchema,
   summary: z.string().optional(),
   rateLimitedAt: z.string().datetime().optional(),
+  rateLimitWindow: RateLimitWindowSchema.optional(),
   findings: z.array(NormalizedFindingSchema),
   checkRunConclusion: z.string().nullable(),
 });
