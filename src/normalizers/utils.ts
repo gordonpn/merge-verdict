@@ -16,7 +16,7 @@ const LONG_WINDOW_RATE_LIMIT_PATTERNS = [
 /** Classifies rate-limit text as a short burst cooldown or a multi-hour/multi-day quota lockout. */
 export function classifyRateLimitWindow(text: string): RateLimitWindow {
   const retry = text.match(
-    /\b(?:retry|try again|resets?|wait)\s+(?:in|after|for)\s+(\d+)\s+(seconds?|minutes?|hours?)\b/i,
+    /\b(?:retry|try again|resets?|wait)\s+(?:in|after|for)\s+(\d+(?:\.\d+)?)\s+(seconds?|minutes?|hours?)\b/i,
   );
   if (retry) {
     const amount = Number(retry[1]);

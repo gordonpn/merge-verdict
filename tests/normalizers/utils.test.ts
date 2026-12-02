@@ -24,6 +24,8 @@ describe("rate-limit window classification", () => {
     ["Rate limited; retry in 7200 seconds", "long_window"],
     ["Rate limited; retry in 1 hour", "burst"],
     ["Rate limited; retry in 2 hours", "long_window"],
+    ["Review limit reached; retry in 1.5 hours. Wait for the free limit to reset", "burst"],
+    ["Review limit reached; retry in 2.5 hours", "long_window"],
     ["Insufficient remaining quota", "long_window"],
     ["Daily review quota exhausted", "long_window"],
     ["Wait for the free limit to reset", "long_window"],
