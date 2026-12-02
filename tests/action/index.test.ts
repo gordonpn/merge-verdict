@@ -893,6 +893,37 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       }).skipped,
     ).toBe(true);
+
+    const sameRepo = {
+      repository: { full_name: "gordonpn/merge-verdict" },
+      pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+    };
+    const unlistedAuthor = isSelfTriggeredEvent({
+      eventName: "pull_request_review",
+      actor: "stranger[bot]",
+      payload: {
+        action: "submitted",
+        ...sameRepo,
+        review: { user: { login: "stranger[bot]", type: "Bot" } },
+      },
+    });
+    expect(unlistedAuthor.skipped).toBe(true);
+    expect(unlistedAuthor.reason).toContain('unlisted bot "stranger[bot]"');
+
+    const actorMismatch = isSelfTriggeredEvent({
+      eventName: "pull_request_review",
+      actor: "unlisted-relay[bot]",
+      payload: {
+        action: "submitted",
+        ...sameRepo,
+        sender: { login: "coderabbitai[bot]", type: "Bot" },
+        review: { user: { login: "coderabbitai[bot]", type: "Bot" } },
+      },
+    });
+    expect(actorMismatch.skipped).toBe(true);
+    expect(actorMismatch.reason).toContain(
+      'actor "unlisted-relay[bot]" does not match reviewer bot "coderabbitai[bot]"',
+    );
   });
 
   it("skips issue_comment events authored by bots, cross-author actors, or non-collaborators", () => {
