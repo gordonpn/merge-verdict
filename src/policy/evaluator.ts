@@ -1,6 +1,11 @@
 import type { MergeVerdictConfig } from "../models/config.js";
 import type { ReviewerExecutionRecord } from "../models/reviewer.js";
 import { canonicalizeCommitSha, type ReviewSnapshot } from "../models/snapshot.js";
+import {
+  isQualifiedFindingTarget,
+  type MaintainerWaiver,
+  MaintainerWaiverSchema,
+} from "./waivers.js";
 
 export type PolicyVerdict = "PASS" | "PENDING" | "FAIL" | "STALE" | "ERROR";
 export interface PolicyReason {
@@ -19,6 +24,7 @@ export interface PolicyEvaluationInput {
   readonly unresolvedThreadIds?: readonly string[];
   readonly blockingSeverityThreshold?: "HIGH" | "MEDIUM" | "LOW";
   readonly permittedCheckConclusions?: Readonly<Record<string, readonly ("neutral" | "skipped")[]>>;
+  readonly waivers?: readonly MaintainerWaiver[];
 }
 export interface PolicyEvaluation {
   readonly verdict: PolicyVerdict;
@@ -26,6 +32,7 @@ export interface PolicyEvaluation {
   readonly stateFingerprint: string;
   readonly reasons: readonly PolicyReason[];
   readonly exemptedReviewerIds: readonly string[];
+  readonly appliedWaivers: readonly MaintainerWaiver[];
   readonly approvalEligibility: "undetermined";
 }
 function ownValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
@@ -86,6 +93,26 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
   ): void => {
     reasons.push({ condition, outcome, code, subject });
   };
+
+  const reviewerWaivers = new Map<string, MaintainerWaiver>();
+  const findingWaivers = new Map<string, MaintainerWaiver>();
+  for (const rawWaiver of input.waivers ?? []) {
+    const parsed = MaintainerWaiverSchema.safeParse(rawWaiver);
+    if (!parsed.success) continue;
+    const waiver = parsed.data;
+    if (waiver.actor.toLowerCase().endsWith("[bot]")) continue;
+    if (!sameCommitSha(waiver.headSha, snapshot.headSha)) continue;
+    if (waiver.targetType === "reviewer") {
+      reviewerWaivers.set(waiver.targetId.toLowerCase(), waiver);
+    } else {
+      findingWaivers.set(waiver.targetId, waiver);
+    }
+  }
+  const appliedWaiverMap = new Map<string, MaintainerWaiver>();
+  const markWaiverApplied = (waiver: MaintainerWaiver): void => {
+    appliedWaiverMap.set(`${waiver.targetType}:${waiver.targetId}`, waiver);
+  };
+
   for (const name of [...new Set(config.requiredChecks)].sort()) {
     const run = ownValue(snapshot.checkRuns, name);
     if (!run || !sameCommitSha(run.commitSha, snapshot.headSha)) {
@@ -112,13 +139,39 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
     if (reviewer?.status === "FAILED") {
       add(2, "ERROR", "REVIEWER_EXECUTION_FAILED", id);
     } else if (reviewer?.status !== "COMPLETED" && !exemptedReviewerSet.has(id)) {
-      add(2, "PENDING", "REVIEWER_INCOMPLETE", id);
+      const waiver = reviewerWaivers.get(id.toLowerCase());
+      if (waiver) markWaiverApplied(waiver);
+      else add(2, "PENDING", "REVIEWER_INCOMPLETE", id);
     }
   }
+  const unresolvedFindingIdCounts = new Map<string, number>();
+  for (const id of Object.keys(snapshot.reviewers).sort()) {
+    const reviewer = ownValue(snapshot.reviewers, id);
+    if (!reviewer) continue;
+    for (const finding of reviewer.findings) {
+      if (finding.isResolved) continue;
+      unresolvedFindingIdCounts.set(
+        finding.id,
+        (unresolvedFindingIdCounts.get(finding.id) ?? 0) + 1,
+      );
+    }
+  }
+  const resolveFindingWaiver = (
+    reviewerId: string,
+    findingId: string,
+  ): MaintainerWaiver | undefined => {
+    const qualified = findingWaivers.get(`${reviewerId.toLowerCase()}/${findingId}`);
+    if (qualified) return qualified;
+    if (isQualifiedFindingTarget(findingId)) return undefined;
+    return (unresolvedFindingIdCounts.get(findingId) ?? 0) === 1
+      ? findingWaivers.get(findingId)
+      : undefined;
+  };
   const coveredThreads = new Set<string>();
   for (const id of Object.keys(snapshot.reviewers).sort()) {
     const reviewer = ownValue(snapshot.reviewers, id);
     if (!reviewer) continue;
+    const reviewerWaiver = reviewerWaivers.get(id.toLowerCase());
     for (const finding of [...reviewer.findings].sort((a, b) =>
       a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
     )) {
@@ -130,6 +183,13 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
         (finding.severity === "MEDIUM" && input.blockingSeverityThreshold !== "HIGH") ||
         (input.blockingSeverityThreshold === "LOW" && finding.severity === "LOW");
       if (finding.isBlocking || severityBlocks || !config.allowAdvisoryExemptions) {
+        if (finding.threadId === undefined) {
+          const waiver = resolveFindingWaiver(id, finding.id) ?? reviewerWaiver;
+          if (waiver) {
+            markWaiverApplied(waiver);
+            continue;
+          }
+        }
         add(3, "FAIL", "UNRESOLVED_FINDING", finding.id);
       }
     }
@@ -148,8 +208,11 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
   if (snapshot.blockingDecisionCount > 0)
     add(4, "FAIL", "ACTIVE_BLOCKING_DECISIONS", String(snapshot.blockingDecisionCount));
   for (const id of requiredReviewers) {
-    if (ownValue(snapshot.reviewers, id)?.verdict === "CHANGES_REQUESTED")
-      add(4, "FAIL", "CHANGES_REQUESTED", id);
+    if (ownValue(snapshot.reviewers, id)?.verdict === "CHANGES_REQUESTED") {
+      const waiver = reviewerWaivers.get(id.toLowerCase());
+      if (waiver) markWaiverApplied(waiver);
+      else add(4, "FAIL", "CHANGES_REQUESTED", id);
+    }
   }
   for (const id of requiredReviewers) {
     const reviewer = ownValue(snapshot.reviewers, id);
@@ -160,7 +223,9 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
         !sameCommitSha(reviewer.evaluatedCommitSha, snapshot.headSha) ||
         reviewer.status === "STALE")
     ) {
-      add(5, "PENDING", "REVIEWER_STALE", id);
+      const waiver = reviewerWaivers.get(id.toLowerCase());
+      if (waiver) markWaiverApplied(waiver);
+      else add(5, "PENDING", "REVIEWER_STALE", id);
     }
   }
   if (
@@ -183,6 +248,12 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
   )) {
     if (!rule.satisfied) add(8, "FAIL", "REPOSITORY_RULE_UNSATISFIED", rule.id);
   }
+  const appliedWaivers = [...appliedWaiverMap.values()].sort((left, right) => {
+    if (left.targetType !== right.targetType) {
+      return left.targetType < right.targetType ? -1 : 1;
+    }
+    return left.targetId < right.targetId ? -1 : left.targetId > right.targetId ? 1 : 0;
+  });
   const verdict =
     (["ERROR", "STALE", "FAIL", "PENDING"] as const).find((outcome) =>
       reasons.some((reason) => reason.outcome === outcome),
@@ -193,6 +264,7 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
     stateFingerprint: snapshot.stateFingerprint,
     reasons,
     exemptedReviewerIds,
+    appliedWaivers,
     approvalEligibility: "undetermined",
   };
 }

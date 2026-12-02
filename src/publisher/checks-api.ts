@@ -1,6 +1,7 @@
 import type { Octokit } from "@octokit/rest";
 import { z } from "zod";
 import type { ReviewSnapshot } from "../models/index.js";
+import type { MaintainerWaiver } from "../policy/waivers.js";
 import type { PullRequestTarget } from "./approval-provider.js";
 import { type CheckAnnotation, formatChecksReport } from "./checks-formatter.js";
 
@@ -89,6 +90,7 @@ export interface PublishCheckRunInput extends PullRequestTarget {
   readonly verdict: PublisherVerdict;
   readonly evaluatedAt: string;
   readonly requiredChecks: readonly string[];
+  readonly appliedWaivers?: readonly MaintainerWaiver[];
   readonly getLatestStateFingerprint?: () => Promise<string>;
 }
 
@@ -386,6 +388,7 @@ export async function publishCheckRun(
     verdict: effectiveVerdict,
     evaluatedAt: input.evaluatedAt,
     requiredChecks: input.requiredChecks,
+    ...(input.appliedWaivers !== undefined ? { appliedWaivers: input.appliedWaivers } : {}),
   });
   const checkState = mapVerdictToCheckState(effectiveVerdict);
   const firstBatch = report.annotationBatches[0];

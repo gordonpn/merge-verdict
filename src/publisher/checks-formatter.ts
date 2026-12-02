@@ -4,11 +4,17 @@ import {
   type ReviewSnapshot,
   ReviewSnapshotSchema,
 } from "../models/index.js";
+import {
+  isQualifiedFindingTarget,
+  type MaintainerWaiver,
+  MaintainerWaiverSchema,
+} from "../policy/waivers.js";
 
 export interface ChecksReportOptions {
   readonly verdict: "PASS" | "PENDING" | "FAIL" | "STALE" | "ERROR";
   readonly evaluatedAt: string;
   readonly requiredChecks: readonly string[];
+  readonly appliedWaivers?: readonly MaintainerWaiver[];
 }
 
 export interface CheckAnnotation {
@@ -28,6 +34,7 @@ const OptionsSchema = z.object({
   verdict: z.enum(["PASS", "PENDING", "FAIL", "STALE", "ERROR"]),
   evaluatedAt: z.string().max(40).datetime(),
   requiredChecks: z.array(z.string().min(1)),
+  appliedWaivers: z.array(MaintainerWaiverSchema).optional(),
 });
 
 function compare(a: string, b: string): number {
@@ -127,18 +134,77 @@ export function formatChecksReport(
   const input = ReviewSnapshotSchema.parse(snapshot);
   const settings = OptionsSchema.parse(options);
   const reviewers = Object.entries(input.reviewers).sort(([a], [b]) => compare(a, b));
+  const sortedWaivers = [...(settings.appliedWaivers ?? [])].sort(
+    (left, right) =>
+      compare(left.targetType, right.targetType) || compare(left.targetId, right.targetId),
+  );
+  const waivedReviewers = new Set(
+    sortedWaivers
+      .filter((waiver) => waiver.targetType === "reviewer")
+      .map((waiver) => waiver.targetId.toLowerCase()),
+  );
+  const waivedFindings = new Set(
+    sortedWaivers
+      .filter((waiver) => waiver.targetType === "finding")
+      .map((waiver) => waiver.targetId),
+  );
+  const unresolvedFindingCounts = new Map<string, number>();
+  for (const [, reviewer] of reviewers) {
+    for (const finding of reviewer.findings) {
+      if (finding.isResolved) continue;
+      unresolvedFindingCounts.set(finding.id, (unresolvedFindingCounts.get(finding.id) ?? 0) + 1);
+    }
+  }
   const findings = reviewers
-    .flatMap(([, reviewer]) => reviewer.findings.filter((finding) => !finding.isResolved))
+    .flatMap(([reviewerId, reviewer]) =>
+      reviewer.findings.filter((finding) => {
+        if (finding.isResolved) return false;
+        if (finding.threadId !== undefined) return true;
+        if (waivedReviewers.has(reviewerId.toLowerCase())) return false;
+        const qualifiedId = `${reviewerId.toLowerCase()}/${finding.id}`;
+        if (waivedFindings.has(qualifiedId)) return false;
+        if (isQualifiedFindingTarget(finding.id)) return true;
+        return !(
+          (unresolvedFindingCounts.get(finding.id) ?? 0) === 1 && waivedFindings.has(finding.id)
+        );
+      }),
+    )
     .sort((a, b) => compare(JSON.stringify(a), JSON.stringify(b)));
   let text = `# Merge Verdict: ${settings.verdict}\n\nRepository: ${cell(input.repository)} PR #${input.pullRequestNumber}\n\nHead: ${cell(input.headSha)}\n\nState fingerprint: ${cell(input.stateFingerprint)}\n\nEvaluated at: ${settings.evaluatedAt}\n\n`;
-  // Reserve enough space for all later section headers and three omission notices.
+  // Reserve enough space for all later section headers, three omission notices, and applied waivers.
   const rowBudget = 58000;
+  const waiverHeaders = [
+    "Target Type",
+    "Target",
+    "Commit SHA",
+    "Actor",
+    "Association",
+    "Reason",
+    "Comment ID",
+  ];
+  const waiverRows = sortedWaivers.map((waiver) => [
+    waiver.targetType,
+    waiver.targetId,
+    waiver.headSha,
+    waiver.actor,
+    waiver.authorAssociation,
+    waiver.reason,
+    String(waiver.commentId),
+  ]);
+  const waiverReserveBytes =
+    waiverRows.length === 0
+      ? 0
+      : Buffer.byteLength(
+          `## Applied waivers\n\n${row(waiverHeaders)}${row(waiverHeaders.map(() => "---"))}${waiverRows.map((values) => row(values)).join("")}\n0 waiver rows omitted. Long cells are truncated at 1,000 UTF-8 bytes.\n\n`,
+          "utf8",
+        );
   function section(
     title: string,
     headers: readonly string[],
     rows: readonly ReportCell[][],
     empty: string,
     label: string,
+    budget = Math.max(0, rowBudget - waiverReserveBytes),
   ): void {
     text += `## ${title}\n\n`;
     if (rows.length === 0) {
@@ -149,7 +215,7 @@ export function formatChecksReport(
     let omitted = 0;
     for (const values of rows) {
       const rendered = row(values);
-      if (Buffer.byteLength(text + rendered, "utf8") > rowBudget) omitted++;
+      if (Buffer.byteLength(text + rendered, "utf8") > budget) omitted++;
       else text += rendered;
     }
     text += `\n${omitted} ${label} rows omitted. Long cells are truncated at 1,000 UTF-8 bytes.\n\n`;
@@ -201,6 +267,16 @@ export function formatChecksReport(
     "No unresolved findings",
     "finding",
   );
+  if (waiverRows.length > 0) {
+    section(
+      "Applied waivers",
+      waiverHeaders,
+      waiverRows,
+      "No applied waivers",
+      "waiver",
+      rowBudget,
+    );
+  }
   const annotations = findings.flatMap((finding) => {
     const value = annotation(finding);
     return value === undefined ? [] : [value];
@@ -208,10 +284,11 @@ export function formatChecksReport(
   const annotationBatches: CheckAnnotation[][] = [];
   for (let start = 0; start < annotations.length; start += 50)
     annotationBatches.push(annotations.slice(start, start + 50));
+  const waiverSummary = sortedWaivers.length > 0 ? `, ${sortedWaivers.length} applied waivers` : "";
   return {
     output: {
       title: `Merge Verdict: ${settings.verdict}`,
-      summary: `${settings.verdict}: ${reviewers.length} reviewer records, ${requiredChecks.length} required checks, ${findings.length} unresolved findings. Evaluated ${settings.evaluatedAt}.`,
+      summary: `${settings.verdict}: ${reviewers.length} reviewer records, ${requiredChecks.length} required checks, ${findings.length} unresolved findings${waiverSummary}. Evaluated ${settings.evaluatedAt}.`,
       text,
     },
     annotationBatches,

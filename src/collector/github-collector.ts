@@ -171,6 +171,8 @@ export interface GitHubChangedFile {
 export interface GitHubConversationComment {
   readonly id: number;
   readonly authorLogin: string | null;
+  readonly authorType?: string | null;
+  readonly authorAssociation?: string | null;
   readonly body: string | null;
   readonly bodyDigest: string | null;
   readonly createdAt: string;
@@ -868,6 +870,8 @@ export class GitHubCollector {
       conversationComments: comments.map((comment) => ({
         id: comment.id,
         authorLogin: comment.user?.login ?? null,
+        authorType: comment.user?.type ?? null,
+        authorAssociation: comment.author_association ?? null,
         body: comment.body ?? null,
         bodyDigest: digestBody(comment.body ?? null),
         createdAt: comment.created_at,
