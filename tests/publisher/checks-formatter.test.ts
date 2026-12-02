@@ -284,4 +284,34 @@ describe("formatChecksReport", () => {
     expect(noWaiverReport.output.summary).not.toContain("applied waivers");
     expect(noWaiverReport.output.text).not.toContain("## Applied waivers");
   });
+
+  it("omits waived non-thread findings from Unresolved findings and annotations while preserving open threads", () => {
+    const withFindings = snapshot([
+      finding({ id: "waived-sticky", title: "Waived sticky issue", threadId: undefined }),
+      finding({ id: "open-thread", title: "Open thread issue", threadId: "thread-1" }),
+    ]);
+    const report = formatChecksReport(withFindings, {
+      verdict: "FAIL",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [
+        {
+          targetType: "finding",
+          targetId: "reviewer/waived-sticky",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Known false positive",
+          commentId: 601,
+          createdAt: evaluatedAt,
+        },
+      ],
+    });
+    expect(report.output.summary).toContain("1 unresolved findings, 1 applied waivers");
+    expect(report.output.text).not.toContain("Waived sticky issue");
+    expect(report.output.text).toContain("Open thread issue");
+    expect(report.annotationBatches.flat().map((a) => a.message)).toEqual([
+      "Open thread issue\n\nDetails",
+    ]);
+  });
 });

@@ -320,16 +320,17 @@ When `semantic_verification.enabled: true` is configured:
 
 ### 10.1. Head-SHA-Pinned Maintainer Waivers
 
-When an automated reviewer hits a rate limit or emits a persistent false positive in sticky summary state, authorized repository maintainers (`OWNER`, `MEMBER`, or `COLLABORATOR` with `authorType == "User"`) can waive the blocker for a single commit via PR conversation comment:
+When an automated reviewer hits a rate limit or emits a persistent false positive in sticky summary state, authorized repository maintainers (`OWNER`, `MEMBER`, or `COLLABORATOR` with `authorType == "User"`) can waive the blocker for a single commit via PR conversation comment (and re-run evaluation via workflow trigger or `workflow_dispatch`):
 
 ```text
 /merge-verdict waive reviewer <reviewer-id> sha <40-hex-head-sha> --reason <rationale>
 /merge-verdict waive finding <finding-id> sha <40-hex-head-sha> --reason <rationale>
+/merge-verdict waive finding <reviewer-id>/<finding-id> sha <40-hex-head-sha> --reason <rationale>
 ```
 
-- **Authorization & Anti-Spoofing**: Bot accounts (`[bot]` or `authorType != "User"`), non-collaborator associations (`CONTRIBUTOR`, `NONE`, missing), and commands inside Markdown code fences or blockquotes are ignored fail-closed.
+- **Authorization & Anti-Spoofing**: Bot accounts (`[bot]` or `authorType != "User"`), non-collaborator associations (`CONTRIBUTOR`, `NONE`, missing), and commands inside Markdown code fences, indented code blocks, or blockquotes (including lazy continuations until a blank line) are ignored fail-closed. Duplicate waivers for the same target resolve by latest comment timestamp, then comment ID, then line order.
 - **Strict Head-SHA Pinning**: A waiver applies only when its 40-character SHA matches `pull_request.head.sha`. Any new commit automatically invalidates prior waivers.
-- **Scoped Override & Audit Trail**: `waive reviewer` applies to reviewer completion/freshness (Conditions 2 and 5), `CHANGES_REQUESTED` from that reviewer (Condition 4), and non-thread findings from that reviewer (Condition 3). `waive finding` waives only the named non-thread finding ID. Waivers never bypass required CI checks (Condition 1), native blocking review counts, open GitHub review threads, snapshot drift (`STALE`), execution errors (`ERROR`), or custom repository rules (Condition 8). Applied waivers are recorded in the `## Applied waivers` audit table and summary of the `merge-verdict` check run.
+- **Scoped Override & Audit Trail**: `waive reviewer` applies to non-`FAILED` reviewer completion/freshness (Conditions 2 and 5), normalized `CHANGES_REQUESTED` verdicts from that reviewer (Condition 4), and non-thread findings from that reviewer (Condition 3). `waive finding` waives only the named non-thread finding ID, requiring `<reviewer-id>/<finding-id>` whenever multiple unresolved findings share the same finding ID. Waivers never bypass required CI checks (Condition 1), native blocking review counts, open GitHub review threads, snapshot drift (`STALE`), execution errors (`ERROR` including `FAILED` reviewers), or custom repository rules (Condition 8). Waived non-thread findings are omitted from the `## Unresolved findings` table and recorded in the `## Applied waivers` audit table and summary of the `merge-verdict` check run.
 
 ## 11. Policy Truth Table / Decision Matrix
 

@@ -124,17 +124,31 @@ describe("parseMaintainerWaivers", () => {
   });
 
   it("deduplicates by target keeping the latest timestamp, comment ID, and line order", () => {
-    const waivers = parseMaintainerWaivers(
+    const newerTimestampLowerId = parseMaintainerWaivers(
+      [
+        comment({
+          id: 30,
+          createdAt: "2026-12-01T12:06:00Z",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Newer timestamp wins`,
+        }),
+        comment({
+          id: 31,
+          createdAt: "2026-12-01T12:04:00Z",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Older timestamp higher id`,
+        }),
+      ],
+      HEAD_SHA,
+    );
+    expect(newerTimestampLowerId).toHaveLength(1);
+    expect(newerTimestampLowerId[0]?.commentId).toBe(30);
+    expect(newerTimestampLowerId[0]?.reason).toBe("Newer timestamp wins");
+
+    const sameTimestampTiebreak = parseMaintainerWaivers(
       [
         comment({
           id: 20,
           createdAt: "2026-12-01T12:05:00Z",
           body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Newer comment`,
-        }),
-        comment({
-          id: 21,
-          createdAt: "2026-12-01T12:04:00Z",
-          body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Older timestamp higher id`,
         }),
         comment({
           id: 22,
@@ -147,13 +161,28 @@ describe("parseMaintainerWaivers", () => {
       ],
       HEAD_SHA,
     );
-
-    expect(waivers).toHaveLength(1);
-    expect(waivers[0]?.reason).toBe("Same timestamp line 2");
-    expect(waivers[0]?.commentId).toBe(22);
+    expect(sameTimestampTiebreak).toHaveLength(1);
+    expect(sameTimestampTiebreak[0]?.reason).toBe("Same timestamp line 2");
+    expect(sameTimestampTiebreak[0]?.commentId).toBe(22);
   });
 
-  it("ignores unauthorized comments, wrong or short SHAs, empty reasons, code fences, and blockquotes", () => {
+  it("normalizes reviewer prefix casing in qualified finding targets without folding finding IDs", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 40,
+          body: `/merge-verdict waive finding DeepSeek-Review/Finding-ABC sha ${HEAD_SHA} --reason Scoped finding`,
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers).toHaveLength(1);
+    expect(waivers[0]?.targetType).toBe("finding");
+    expect(waivers[0]?.targetId).toBe("deepseek-review/Finding-ABC");
+  });
+
+  it("ignores unauthorized comments, wrong SHAs, empty reasons, code blocks, and blockquotes", () => {
     const waivers = parseMaintainerWaivers(
       [
         comment({
@@ -178,6 +207,10 @@ describe("parseMaintainerWaivers", () => {
             `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA.slice(0, 7)} --reason Short SHA`,
             `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason   `,
             `> /merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Quoted`,
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Lazy blockquote continuation`,
+            "",
+            `    /merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Four-space indented`,
+            `\t/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Tab indented`,
             "```markdown",
             `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Backtick fenced`,
             "```",
@@ -192,6 +225,25 @@ describe("parseMaintainerWaivers", () => {
     );
 
     expect(waivers).toEqual([]);
+  });
+
+  it("does not trap fence state on inline backticks or indented fence markers", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 50,
+          body: [
+            "```/merge-verdict waive reviewer inline-ignore```",
+            "    ```markdown",
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Still active outside fences`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers).toHaveLength(1);
+    expect(waivers[0]?.targetId).toBe("deepseek-review");
   });
 
   it("returns empty when target headSha is not a 40-char hex SHA", () => {

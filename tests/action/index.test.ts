@@ -1611,5 +1611,36 @@ describe("runAction end-to-end orchestration", () => {
       codeEvidenceSatisfied: true,
     });
     expect(failStaleSha.verdict).toBe("FAIL");
+
+    const downgradedWaiverFixture = createPullRequestFixture({
+      policyContent: policyWithDeepSeek,
+      reviews: [blockingReview],
+      conversationComments: [
+        {
+          id: 999,
+          authorLogin: "gordonpn",
+          authorType: "User",
+          authorAssociation: "CONTRIBUTOR",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${prFixture.headSha} --reason False positive verified in review`,
+          bodyDigest: "waiver-digest",
+          createdAt: "2026-12-01T12:05:00Z",
+          updatedAt: null,
+        },
+      ],
+    });
+    const staleMidRun = await runAction({
+      env: baseEnv(),
+      checksClient: createChecksFixture().client,
+      collector: {
+        collectPullRequest: vi
+          .fn()
+          .mockResolvedValueOnce(authorizedFixture)
+          .mockResolvedValueOnce(downgradedWaiverFixture)
+          .mockResolvedValue(downgradedWaiverFixture),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(staleMidRun.verdict).toBe("STALE");
   });
 });

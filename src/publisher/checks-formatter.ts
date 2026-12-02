@@ -130,8 +130,40 @@ export function formatChecksReport(
   const input = ReviewSnapshotSchema.parse(snapshot);
   const settings = OptionsSchema.parse(options);
   const reviewers = Object.entries(input.reviewers).sort(([a], [b]) => compare(a, b));
+  const sortedWaivers = [...(settings.appliedWaivers ?? [])].sort(
+    (left, right) =>
+      compare(left.targetType, right.targetType) || compare(left.targetId, right.targetId),
+  );
+  const waivedReviewers = new Set(
+    sortedWaivers
+      .filter((waiver) => waiver.targetType === "reviewer")
+      .map((waiver) => waiver.targetId.toLowerCase()),
+  );
+  const waivedFindings = new Set(
+    sortedWaivers
+      .filter((waiver) => waiver.targetType === "finding")
+      .map((waiver) => waiver.targetId),
+  );
+  const unresolvedFindingCounts = new Map<string, number>();
+  for (const [, reviewer] of reviewers) {
+    for (const finding of reviewer.findings) {
+      if (finding.isResolved) continue;
+      unresolvedFindingCounts.set(finding.id, (unresolvedFindingCounts.get(finding.id) ?? 0) + 1);
+    }
+  }
   const findings = reviewers
-    .flatMap(([, reviewer]) => reviewer.findings.filter((finding) => !finding.isResolved))
+    .flatMap(([reviewerId, reviewer]) =>
+      reviewer.findings.filter((finding) => {
+        if (finding.isResolved) return false;
+        if (finding.threadId !== undefined) return true;
+        if (waivedReviewers.has(reviewerId.toLowerCase())) return false;
+        const qualifiedId = `${reviewerId.toLowerCase()}/${finding.id}`;
+        if (waivedFindings.has(qualifiedId)) return false;
+        return !(
+          (unresolvedFindingCounts.get(finding.id) ?? 0) === 1 && waivedFindings.has(finding.id)
+        );
+      }),
+    )
     .sort((a, b) => compare(JSON.stringify(a), JSON.stringify(b)));
   let text = `# Merge Verdict: ${settings.verdict}\n\nRepository: ${cell(input.repository)} PR #${input.pullRequestNumber}\n\nHead: ${cell(input.headSha)}\n\nState fingerprint: ${cell(input.stateFingerprint)}\n\nEvaluated at: ${settings.evaluatedAt}\n\n`;
   // Reserve enough space for all later section headers and three omission notices.
@@ -203,10 +235,6 @@ export function formatChecksReport(
     ]),
     "No unresolved findings",
     "finding",
-  );
-  const sortedWaivers = [...(settings.appliedWaivers ?? [])].sort(
-    (left, right) =>
-      compare(left.targetType, right.targetType) || compare(left.targetId, right.targetId),
   );
   if (sortedWaivers.length > 0) {
     section(

@@ -517,7 +517,9 @@ function hasCollectionDrift(
     next.policyVersion !== initial.policyVersion ||
     next.policyContent !== initial.policyContent ||
     !haveSameStringSet(next.changedFilePaths, initial.changedFilePaths) ||
-    (trackBody && (next.body ?? null) !== (initial.body ?? null))
+    (trackBody && (next.body ?? null) !== (initial.body ?? null)) ||
+    JSON.stringify(parseMaintainerWaivers(initial.conversationComments, initial.headSha)) !==
+      JSON.stringify(parseMaintainerWaivers(next.conversationComments, next.headSha))
   );
 }
 

@@ -32,11 +32,109 @@ export const MaintainerWaiverSchema = z.object({
 export type MaintainerWaiver = z.infer<typeof MaintainerWaiverSchema>;
 
 const HEX_SHA_40 = /^[a-f0-9]{40}$/;
-const WAIVER_COMMAND_PATTERN =
-  /^\/merge-verdict\s+waive\s+(reviewer|finding)\s+(\S+)\s+sha\s+([a-f0-9]{40})\s+--reason\s+(.+)$/i;
 
 function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function nextWhitespaceToken(
+  text: string,
+  startIndex: number,
+): { readonly value: string; readonly endIndex: number } | null {
+  let cursor = startIndex;
+  while (cursor < text.length && /\s/.test(text.charAt(cursor))) {
+    cursor++;
+  }
+  if (cursor >= text.length) {
+    return null;
+  }
+  let tokenEnd = cursor;
+  while (tokenEnd < text.length && !/\s/.test(text.charAt(tokenEnd))) {
+    tokenEnd++;
+  }
+  return { value: text.slice(cursor, tokenEnd), endIndex: tokenEnd };
+}
+
+function normalizeWaiverTargetId(targetType: WaiverTargetType, rawTargetId: string): string {
+  if (targetType === "reviewer") {
+    return rawTargetId.toLowerCase();
+  }
+  const slashIndex = rawTargetId.indexOf("/");
+  if (slashIndex > 0 && slashIndex < rawTargetId.length - 1) {
+    return `${rawTargetId.slice(0, slashIndex).toLowerCase()}/${rawTargetId.slice(slashIndex + 1)}`;
+  }
+  return rawTargetId;
+}
+
+function parseWaiverCommand(line: string): {
+  readonly targetType: WaiverTargetType;
+  readonly targetId: string;
+  readonly headSha: string;
+  readonly reason: string;
+} | null {
+  const command = nextWhitespaceToken(line, 0);
+  if (command?.value.toLowerCase() !== "/merge-verdict") {
+    return null;
+  }
+  const action = nextWhitespaceToken(line, command.endIndex);
+  if (action?.value.toLowerCase() !== "waive") {
+    return null;
+  }
+  const scope = nextWhitespaceToken(line, action.endIndex);
+  const scopeLower = scope?.value.toLowerCase();
+  if (!scope || (scopeLower !== "reviewer" && scopeLower !== "finding")) {
+    return null;
+  }
+  const target = nextWhitespaceToken(line, scope.endIndex);
+  if (!target) {
+    return null;
+  }
+  const shaKeyword = nextWhitespaceToken(line, target.endIndex);
+  if (shaKeyword?.value.toLowerCase() !== "sha") {
+    return null;
+  }
+  const shaToken = nextWhitespaceToken(line, shaKeyword.endIndex);
+  if (!shaToken) {
+    return null;
+  }
+  const normalizedSha = canonicalizeCommitSha(shaToken.value);
+  if (!HEX_SHA_40.test(normalizedSha)) {
+    return null;
+  }
+  const reasonFlag = nextWhitespaceToken(line, shaToken.endIndex);
+  if (reasonFlag?.value.toLowerCase() !== "--reason") {
+    return null;
+  }
+  const reason = line.slice(reasonFlag.endIndex).trim();
+  if (reason.length === 0) {
+    return null;
+  }
+  const targetType = scopeLower as WaiverTargetType;
+  return {
+    targetType,
+    targetId: normalizeWaiverTargetId(targetType, target.value),
+    headSha: normalizedSha,
+    reason,
+  };
+}
+
+function detectOpeningFence(trimmedLine: string): { char: string; length: number } | null {
+  const fenceChar = trimmedLine.charAt(0);
+  if (fenceChar !== "`" && fenceChar !== "~") {
+    return null;
+  }
+  let length = 0;
+  while (length < trimmedLine.length && trimmedLine.charAt(length) === fenceChar) {
+    length++;
+  }
+  if (length < 3) {
+    return null;
+  }
+  // CommonMark forbids additional backticks in a backtick fence info string, preventing inline snippets from trapping state.
+  if (fenceChar === "`" && trimmedLine.indexOf("`", length) !== -1) {
+    return null;
+  }
+  return { char: fenceChar, length };
 }
 
 function normalizeAssociation(value: string | null | undefined): WaiverAuthorAssociation | null {
@@ -119,10 +217,12 @@ export function parseMaintainerWaivers(
 
     let activeFenceChar = "";
     let activeFenceLength = 0;
+    let inBlockquote = false;
     const lines = comment.body.split(/\r?\n/);
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-      const trimmed = (lines[lineIndex] ?? "").trim();
+      const rawLine = lines[lineIndex] ?? "";
+      const trimmed = rawLine.trim();
       if (activeFenceLength > 0) {
         const isClosingFence =
           trimmed.length >= activeFenceLength &&
@@ -134,31 +234,39 @@ export function parseMaintainerWaivers(
         continue;
       }
 
-      const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
-      if (fenceMatch?.[1]) {
-        activeFenceChar = fenceMatch[1].charAt(0);
-        activeFenceLength = fenceMatch[1].length;
+      if (trimmed.length === 0) {
+        inBlockquote = false;
         continue;
       }
 
-      if (trimmed.length === 0 || trimmed.startsWith(">")) {
+      if (trimmed.startsWith(">")) {
+        inBlockquote = true;
         continue;
       }
 
-      const match = trimmed.match(WAIVER_COMMAND_PATTERN);
-      if (!match?.[1] || !match[2] || !match[3] || !match[4]) {
+      // CommonMark treats >=4 leading spaces or leading tabs (outside 0-3 spaces) as indented code blocks, not fences or commands.
+      if (rawLine.startsWith("    ") || /^ {0,3}\t/.test(rawLine)) {
         continue;
       }
 
-      const targetType = match[1].toLowerCase() as WaiverTargetType;
-      const rawTargetId = match[2].trim();
-      const targetId = targetType === "reviewer" ? rawTargetId.toLowerCase() : rawTargetId;
-      const waivedSha = canonicalizeCommitSha(match[3].trim());
-      const reason = match[4].trim();
-
-      if (waivedSha !== targetHeadSha || targetId.length === 0 || reason.length === 0) {
+      const openingFence = detectOpeningFence(trimmed);
+      if (openingFence !== null) {
+        inBlockquote = false;
+        activeFenceChar = openingFence.char;
+        activeFenceLength = openingFence.length;
         continue;
       }
+
+      if (inBlockquote) {
+        continue;
+      }
+
+      const parsedCommand = parseWaiverCommand(trimmed);
+      if (parsedCommand === null || parsedCommand.headSha !== targetHeadSha) {
+        continue;
+      }
+
+      const { targetType, targetId, headSha: waivedSha, reason } = parsedCommand;
 
       const parsed = MaintainerWaiverSchema.safeParse({
         targetType,

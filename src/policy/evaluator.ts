@@ -133,15 +133,35 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
   for (const id of requiredReviewers) {
     const reviewer = ownValue(snapshot.reviewers, id);
     if (reviewer?.status === "FAILED") {
-      const waiver = reviewerWaivers.get(id.toLowerCase());
-      if (waiver) markWaiverApplied(waiver);
-      else add(2, "ERROR", "REVIEWER_EXECUTION_FAILED", id);
+      add(2, "ERROR", "REVIEWER_EXECUTION_FAILED", id);
     } else if (reviewer?.status !== "COMPLETED" && !exemptedReviewerSet.has(id)) {
       const waiver = reviewerWaivers.get(id.toLowerCase());
       if (waiver) markWaiverApplied(waiver);
       else add(2, "PENDING", "REVIEWER_INCOMPLETE", id);
     }
   }
+  const unresolvedFindingIdCounts = new Map<string, number>();
+  for (const id of Object.keys(snapshot.reviewers).sort()) {
+    const reviewer = ownValue(snapshot.reviewers, id);
+    if (!reviewer) continue;
+    for (const finding of reviewer.findings) {
+      if (finding.isResolved) continue;
+      unresolvedFindingIdCounts.set(
+        finding.id,
+        (unresolvedFindingIdCounts.get(finding.id) ?? 0) + 1,
+      );
+    }
+  }
+  const resolveFindingWaiver = (
+    reviewerId: string,
+    findingId: string,
+  ): MaintainerWaiver | undefined => {
+    const qualified = findingWaivers.get(`${reviewerId.toLowerCase()}/${findingId}`);
+    if (qualified) return qualified;
+    return (unresolvedFindingIdCounts.get(findingId) ?? 0) === 1
+      ? findingWaivers.get(findingId)
+      : undefined;
+  };
   const coveredThreads = new Set<string>();
   for (const id of Object.keys(snapshot.reviewers).sort()) {
     const reviewer = ownValue(snapshot.reviewers, id);
@@ -151,20 +171,22 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
       a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
     )) {
       if (finding.isResolved) continue;
+      if (finding.threadId) coveredThreads.add(finding.threadId);
       const severityBlocks =
         finding.severity === "BLOCKER" ||
         finding.severity === "HIGH" ||
         (finding.severity === "MEDIUM" && input.blockingSeverityThreshold !== "HIGH") ||
         (input.blockingSeverityThreshold === "LOW" && finding.severity === "LOW");
       if (finding.isBlocking || severityBlocks || !config.allowAdvisoryExemptions) {
-        const waiver = findingWaivers.get(finding.id) ?? reviewerWaiver;
-        if (waiver) {
-          markWaiverApplied(waiver);
-          continue;
+        if (finding.threadId === undefined) {
+          const waiver = resolveFindingWaiver(id, finding.id) ?? reviewerWaiver;
+          if (waiver) {
+            markWaiverApplied(waiver);
+            continue;
+          }
         }
         add(3, "FAIL", "UNRESOLVED_FINDING", finding.id);
       }
-      if (finding.threadId) coveredThreads.add(finding.threadId);
     }
   }
   const unresolvedThreadIds = input.unresolvedThreadIds ?? [];

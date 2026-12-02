@@ -829,7 +829,7 @@ describe("rate-limit timeout exemptions", () => {
     expect(partial.reasons.map((r) => r.subject)).toEqual(["f-two"]);
     expect(partial.appliedWaivers).toEqual([findingWaiver]);
 
-    // Open GitHub review threads remain blocking even when waived by finding ID.
+    // Open GitHub review threads remain blocking even when targeted by finding or reviewer waiver.
     value.snapshot.unresolvedThreadCount = 1;
     reviewer(value).findings = [
       {
@@ -846,15 +846,98 @@ describe("rate-limit timeout exemptions", () => {
     const openThreadResult = evaluatePolicy({
       ...value,
       unresolvedThreadIds: ["thread-1"],
-      waivers: [{ ...findingWaiver, targetId: "thread-finding" }],
+      waivers: [
+        { ...findingWaiver, targetId: "thread-finding" },
+        { ...findingWaiver, targetType: "reviewer", targetId: "reviewer" },
+      ],
     });
     expect(openThreadResult.verdict).toBe("FAIL");
-    expect(openThreadResult.reasons.map((r) => r.code)).toContain(
+    expect(openThreadResult.reasons.map((r) => r.code)).toContain("UNRESOLVED_FINDING");
+    expect(openThreadResult.reasons.map((r) => r.code)).not.toContain(
       "UNCLASSIFIED_UNRESOLVED_THREADS",
     );
+    expect(openThreadResult.appliedWaivers).toEqual([]);
   });
 
-  it("never waives CI failures, native blocking decisions, STALE snapshots, ERROR execution, or repo rules", () => {
+  it("disambiguates duplicate finding IDs using qualified reviewer/finding targets", () => {
+    const sha = "c".repeat(40);
+    const value = input();
+    value.snapshot.headSha = sha;
+    check(value).commitSha = sha;
+    reviewer(value).evaluatedCommitSha = sha;
+    reviewer(value).findings = [
+      {
+        id: "shared-id",
+        reviewerId: "reviewer",
+        title: "First shared finding",
+        description: "First",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+    ];
+    value.snapshot.reviewers["other-reviewer"] = {
+      reviewerId: "other-reviewer",
+      reviewerName: "Other Reviewer",
+      status: "COMPLETED",
+      evaluatedCommitSha: sha,
+      isFresh: true,
+      verdict: "COMMENTED",
+      findings: [
+        {
+          id: "shared-id",
+          reviewerId: "other-reviewer",
+          title: "Second shared finding",
+          description: "Second",
+          severity: "HIGH",
+          isBlocking: true,
+          isResolved: false,
+        },
+      ],
+      checkRunConclusion: "success",
+    };
+    value.finalSnapshot.headSha = sha;
+
+    const unqualified = evaluatePolicy({
+      ...value,
+      waivers: [
+        {
+          targetType: "finding",
+          targetId: "shared-id",
+          headSha: sha,
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Ambiguous target",
+          commentId: 910,
+          createdAt: "2026-12-01T12:00:00Z",
+        },
+      ],
+    });
+    expect(unqualified.verdict).toBe("FAIL");
+    expect(unqualified.reasons).toHaveLength(2);
+    expect(unqualified.appliedWaivers).toEqual([]);
+
+    const qualified = evaluatePolicy({
+      ...value,
+      waivers: [
+        {
+          targetType: "finding",
+          targetId: "other-reviewer/shared-id",
+          headSha: sha,
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Scoped to other-reviewer",
+          commentId: 911,
+          createdAt: "2026-12-01T12:00:00Z",
+        },
+      ],
+    });
+    expect(qualified.verdict).toBe("FAIL");
+    expect(qualified.reasons.map((r) => r.subject)).toEqual(["shared-id"]);
+    expect(qualified.appliedWaivers.map((w) => w.targetId)).toEqual(["other-reviewer/shared-id"]);
+  });
+
+  it("never waives CI failures, FAILED reviewers, native blocking decisions, STALE snapshots, ERROR execution, or repo rules", () => {
     const sha = "d".repeat(40);
     const reviewerWaiver: MaintainerWaiver = {
       targetType: "reviewer",
@@ -879,13 +962,27 @@ describe("rate-limit timeout exemptions", () => {
     failedCi.finalSnapshot.headSha = sha;
     expect(evaluatePolicy({ ...failedCi, waivers: [reviewerWaiver] }).verdict).toBe("FAIL");
 
+    const failedReviewer = input();
+    failedReviewer.snapshot.headSha = sha;
+    check(failedReviewer).commitSha = sha;
+    reviewer(failedReviewer).evaluatedCommitSha = sha;
+    reviewer(failedReviewer).status = "FAILED";
+    failedReviewer.finalSnapshot.headSha = sha;
+    const failedRevEval = evaluatePolicy({ ...failedReviewer, waivers: [reviewerWaiver] });
+    expect(failedRevEval.verdict).toBe("ERROR");
+    expect(failedRevEval.reasons.map((r) => r.code)).toContain("REVIEWER_EXECUTION_FAILED");
+    expect(failedRevEval.appliedWaivers).toEqual([]);
+
     const nativeBlocking = input();
     nativeBlocking.snapshot.headSha = sha;
     check(nativeBlocking).commitSha = sha;
     reviewer(nativeBlocking).evaluatedCommitSha = sha;
+    reviewer(nativeBlocking).verdict = "CHANGES_REQUESTED";
     nativeBlocking.snapshot.blockingDecisionCount = 1;
     nativeBlocking.finalSnapshot.headSha = sha;
-    expect(evaluatePolicy({ ...nativeBlocking, waivers: [reviewerWaiver] }).verdict).toBe("FAIL");
+    const nativeBlockingEval = evaluatePolicy({ ...nativeBlocking, waivers: [reviewerWaiver] });
+    expect(nativeBlockingEval.verdict).toBe("FAIL");
+    expect(nativeBlockingEval.reasons.map((r) => r.code)).toEqual(["ACTIVE_BLOCKING_DECISIONS"]);
 
     const stale = input();
     stale.snapshot.headSha = sha;
