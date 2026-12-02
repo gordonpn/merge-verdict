@@ -16,6 +16,7 @@ import {
 import { evaluatePolicy, type PolicyEvaluation, type PolicyVerdict } from "../policy/evaluator.js";
 import { checkIssueLinks } from "../policy/issue-links.js";
 import { evaluateRiskTier, type RiskTierEvaluation } from "../policy/risk-tier.js";
+import { parseMaintainerWaivers } from "../policy/waivers.js";
 import {
   type ChecksClient,
   createOctokitChecksClient,
@@ -861,7 +862,9 @@ function hasCollectionDrift(
     next.policyVersion !== initial.policyVersion ||
     next.policyContent !== initial.policyContent ||
     !haveSameStringSet(next.changedFilePaths, initial.changedFilePaths) ||
-    (trackBody && (next.body ?? null) !== (initial.body ?? null))
+    (trackBody && (next.body ?? null) !== (initial.body ?? null)) ||
+    JSON.stringify(parseMaintainerWaivers(initial.conversationComments, initial.headSha)) !==
+      JSON.stringify(parseMaintainerWaivers(next.conversationComments, next.headSha))
   );
 }
 
@@ -1076,6 +1079,8 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
 
   const codeEvidenceSatisfied = options.codeEvidenceSatisfied;
 
+  const waivers = parseMaintainerWaivers(initialPrData.conversationComments, snapshot.headSha);
+
   let evaluation = evaluatePolicy({
     snapshot,
     config,
@@ -1083,6 +1088,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     executionErrors,
     repositoryRules,
     unresolvedThreadIds,
+    waivers,
     ...(config.blockingSeverityThreshold !== undefined
       ? { blockingSeverityThreshold: config.blockingSeverityThreshold }
       : {}),
@@ -1101,6 +1107,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       verdict: evaluation.verdict,
       evaluatedAt,
       requiredChecks: config.requiredChecks,
+      appliedWaivers: evaluation.appliedWaivers,
       getLatestStateFingerprint: async () => {
         if (evaluation.verdict !== "PASS") return finalSnapshot.stateFingerprint;
         const latest = await collector.collectPullRequest(collectInput);
@@ -1150,6 +1157,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     verdict: evaluation.verdict,
     evaluatedAt,
     requiredChecks: config.requiredChecks,
+    appliedWaivers: evaluation.appliedWaivers,
   });
 
   const report = appendMetadataFooter({

@@ -249,4 +249,185 @@ describe("formatChecksReport", () => {
       ).toContain("MISSING");
     },
   );
+  it("renders an Applied waivers audit table and summary count when waivers were applied", () => {
+    const report = formatChecksReport(snapshot(), {
+      verdict: "PASS",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [
+        {
+          targetType: "reviewer",
+          targetId: "deepseek-review",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Confirmed false positive | safe",
+          commentId: 501,
+          createdAt: evaluatedAt,
+        },
+        {
+          targetType: "finding",
+          targetId: "b-finding",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "MEMBER",
+          reason: "Second finding",
+          commentId: 503,
+          createdAt: evaluatedAt,
+        },
+        {
+          targetType: "finding",
+          targetId: "a-finding",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "MEMBER",
+          reason: "First finding",
+          commentId: 502,
+          createdAt: evaluatedAt,
+        },
+      ],
+    });
+    expect(report.output.summary).toContain("3 applied waivers");
+    expect(report.output.text).toContain("## Applied waivers");
+    const waiverSection = report.output.text.slice(
+      report.output.text.indexOf("## Applied waivers"),
+    );
+    expect(waiverSection.indexOf("a-finding")).toBeGreaterThan(-1);
+    expect(waiverSection.indexOf("a-finding")).toBeLessThan(waiverSection.indexOf("b-finding"));
+    expect(waiverSection.indexOf("b-finding")).toBeLessThan(
+      waiverSection.indexOf("deepseek-review"),
+    );
+    expect(report.output.text).toContain("deepseek-review");
+    expect(report.output.text).toContain("gordonpn");
+    expect(report.output.text).toContain("OWNER");
+    expect(report.output.text).toContain("Confirmed false positive &#124; safe");
+    expect(report.output.text).toContain("501");
+
+    const noWaiverReport = formatChecksReport(snapshot(), {
+      verdict: "PASS",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [],
+    });
+    expect(noWaiverReport.output.summary).not.toContain("applied waivers");
+    expect(noWaiverReport.output.text).not.toContain("## Applied waivers");
+  });
+
+  it("omits waived non-thread findings from Unresolved findings and annotations while preserving open threads", () => {
+    const withFindings = snapshot([
+      finding({ id: "waived-sticky", title: "Waived sticky issue", threadId: undefined }),
+      finding({ id: "open-thread", title: "Open thread issue", threadId: "thread-1" }),
+    ]);
+    const report = formatChecksReport(withFindings, {
+      verdict: "FAIL",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [
+        {
+          targetType: "finding",
+          targetId: "reviewer/waived-sticky",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Known false positive",
+          commentId: 601,
+          createdAt: evaluatedAt,
+        },
+      ],
+    });
+    expect(report.output.summary).toContain("1 unresolved findings, 1 applied waivers");
+    expect(report.output.text).not.toContain("Waived sticky issue");
+    expect(report.output.text).toContain("Open thread issue");
+    expect(report.annotationBatches.flat().map((a) => a.message)).toEqual([
+      "Open thread issue\n\nDetails",
+    ]);
+  });
+
+  it("keeps a raw slash finding id visible when the waiver names the qualified form", () => {
+    const input = createReviewSnapshot({
+      repository: "owner/repo",
+      pullRequestNumber: 1,
+      headSha: "head",
+      baseSha: "base",
+      isDraft: false,
+      capturedAt: evaluatedAt,
+      reviewers: {
+        reviewer: {
+          reviewerId: "reviewer",
+          reviewerName: "Reviewer",
+          status: "COMPLETED",
+          evaluatedCommitSha: "head",
+          isFresh: true,
+          verdict: "COMMENTED",
+          findings: [finding({ id: "f", title: "Qualified target" })],
+          checkRunConclusion: "success",
+        },
+        r1: {
+          reviewerId: "r1",
+          reviewerName: "R1",
+          status: "COMPLETED",
+          evaluatedCommitSha: "head",
+          isFresh: true,
+          verdict: "COMMENTED",
+          findings: [finding({ id: "reviewer/f", reviewerId: "r1", title: "Raw slash id" })],
+          checkRunConclusion: "success",
+        },
+      },
+      checkRuns: {
+        test: { name: "test", status: "completed", conclusion: "success", commitSha: "head" },
+      },
+      unresolvedThreadCount: 0,
+      blockingDecisionCount: 0,
+    });
+    const text = formatChecksReport(input, {
+      verdict: "FAIL",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [
+        {
+          targetType: "finding",
+          targetId: "reviewer/f",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Scoped waiver",
+          commentId: 701,
+          createdAt: evaluatedAt,
+        },
+      ],
+    }).output.text;
+
+    expect(text).toContain("Raw slash id");
+    expect(text).not.toContain("Qualified target");
+  });
+
+  it("reserves report space for Applied waivers even when unresolved findings exceed the row budget", () => {
+    const manyFindings = Array.from({ length: 80 }, (_, index) =>
+      finding({
+        id: `bulk-${index}`,
+        title: `Bulk finding ${index}`,
+        description: "x".repeat(900),
+      }),
+    );
+    const report = formatChecksReport(snapshot(manyFindings), {
+      verdict: "FAIL",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [
+        {
+          targetType: "reviewer",
+          targetId: "other-reviewer",
+          headSha: "b".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Preserved audit trail under heavy findings",
+          commentId: 602,
+          createdAt: evaluatedAt,
+        },
+      ],
+    });
+    expect(report.output.text).toContain("Preserved audit trail under heavy findings");
+    expect(report.output.text).toContain("other-reviewer");
+    expect(report.output.text).toContain("0 waiver rows omitted");
+  });
 });

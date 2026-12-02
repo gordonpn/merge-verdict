@@ -3,6 +3,7 @@ import { createDefaultConfig } from "../../src/models/config.js";
 import { createReviewSnapshot, type ReviewSnapshot } from "../../src/models/snapshot.js";
 import { normalizeCopilotReviewer } from "../../src/normalizers/copilot.js";
 import { evaluatePolicy, type PolicyEvaluationInput } from "../../src/policy/evaluator.js";
+import type { MaintainerWaiver } from "../../src/policy/waivers.js";
 
 type Fixture = { -readonly [K in keyof PolicyEvaluationInput]: PolicyEvaluationInput[K] };
 
@@ -735,5 +736,409 @@ describe("rate-limit timeout exemptions", () => {
 
     expect(result.verdict).toBe("PASS");
     expect(result.reasons).toEqual([]);
+  });
+
+  it("waives reviewer completion, freshness, CHANGES_REQUESTED, and non-thread findings on matching SHA", () => {
+    const sha = "a".repeat(40);
+    const otherSha = "b".repeat(40);
+    const value = input();
+    value.snapshot.headSha = sha;
+    check(value).commitSha = sha;
+    value.finalSnapshot.headSha = sha;
+    reviewer(value).status = "RATE_LIMITED";
+    reviewer(value).isFresh = false;
+    reviewer(value).evaluatedCommitSha = otherSha;
+    reviewer(value).verdict = "CHANGES_REQUESTED";
+    reviewer(value).findings = [
+      {
+        id: "f-high",
+        reviewerId: "reviewer",
+        title: "Sticky finding",
+        description: "Sticky description",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+    ];
+
+    const waiver: MaintainerWaiver = {
+      targetType: "reviewer",
+      targetId: "reviewer",
+      headSha: sha.toUpperCase(),
+      actor: "gordonpn",
+      authorAssociation: "OWNER",
+      reason: "Confirmed false positive",
+      commentId: 901,
+      createdAt: "2026-12-01T12:00:00Z",
+    };
+
+    const waived = evaluatePolicy({ ...value, waivers: [waiver] });
+    expect(waived.verdict).toBe("PASS");
+    expect(waived.reasons).toEqual([]);
+    expect(waived.appliedWaivers).toEqual([waiver]);
+
+    const staleWaiver = evaluatePolicy({
+      ...value,
+      waivers: [{ ...waiver, headSha: otherSha }],
+    });
+    expect(staleWaiver.verdict).toBe("FAIL");
+    expect(staleWaiver.appliedWaivers).toEqual([]);
+  });
+
+  it("sorts applied waivers by target type and then target id", () => {
+    const sha = "d".repeat(40);
+    const value = input();
+    value.snapshot.headSha = sha;
+    check(value).commitSha = sha;
+    reviewer(value).status = "STALE";
+    reviewer(value).evaluatedCommitSha = sha;
+    value.finalSnapshot.headSha = sha;
+    reviewer(value).findings = [
+      {
+        id: "f-b",
+        reviewerId: "reviewer",
+        title: "B",
+        description: "B",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+      {
+        id: "f-a",
+        reviewerId: "reviewer",
+        title: "A",
+        description: "A",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+    ];
+    const reviewerWaiver: MaintainerWaiver = {
+      targetType: "reviewer",
+      targetId: "reviewer",
+      headSha: sha,
+      actor: "gordonpn",
+      authorAssociation: "OWNER",
+      reason: "Reviewer unavailable",
+      commentId: 1,
+      createdAt: "2026-12-01T12:00:00Z",
+    };
+    const findingA: MaintainerWaiver = {
+      ...reviewerWaiver,
+      targetType: "finding",
+      targetId: "f-a",
+      commentId: 2,
+      reason: "Finding A",
+    };
+    const findingB: MaintainerWaiver = {
+      ...reviewerWaiver,
+      targetType: "finding",
+      targetId: "f-b",
+      commentId: 3,
+      reason: "Finding B",
+    };
+
+    const result = evaluatePolicy({
+      ...value,
+      waivers: [reviewerWaiver, findingB, findingA],
+    });
+
+    expect(result.verdict).toBe("PASS");
+    expect(
+      result.appliedWaivers.map((waiver) => `${waiver.targetType}:${waiver.targetId}`),
+    ).toEqual(["finding:f-a", "finding:f-b", "reviewer:reviewer"]);
+  });
+
+  it("scopes finding waivers strictly to the named non-thread finding without clearing reviewer decisions or open threads", () => {
+    const sha = "c".repeat(40);
+    const value = input();
+    value.snapshot.headSha = sha;
+    check(value).commitSha = sha;
+    reviewer(value).evaluatedCommitSha = sha;
+    value.finalSnapshot.headSha = sha;
+    reviewer(value).findings = [
+      {
+        id: "f-one",
+        reviewerId: "reviewer",
+        title: "First finding",
+        description: "First",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+      {
+        id: "f-two",
+        reviewerId: "reviewer",
+        title: "Second finding",
+        description: "Second",
+        severity: "MEDIUM",
+        isBlocking: true,
+        isResolved: false,
+      },
+    ];
+
+    const findingWaiver: MaintainerWaiver = {
+      targetType: "finding",
+      targetId: "f-one",
+      headSha: sha,
+      actor: "maintainer",
+      authorAssociation: "COLLABORATOR",
+      reason: "Expected behavior",
+      commentId: 902,
+      createdAt: "2026-12-01T12:00:00Z",
+    };
+
+    const partial = evaluatePolicy({ ...value, waivers: [findingWaiver] });
+    expect(partial.verdict).toBe("FAIL");
+    expect(partial.reasons.map((r) => r.subject)).toEqual(["f-two"]);
+    expect(partial.appliedWaivers).toEqual([findingWaiver]);
+
+    // Open GitHub review threads remain blocking even when targeted by finding or reviewer waiver.
+    value.snapshot.unresolvedThreadCount = 1;
+    reviewer(value).findings = [
+      {
+        id: "thread-finding",
+        reviewerId: "reviewer",
+        threadId: "thread-1",
+        title: "Thread finding",
+        description: "Open thread",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+    ];
+    const openThreadResult = evaluatePolicy({
+      ...value,
+      unresolvedThreadIds: ["thread-1"],
+      waivers: [
+        { ...findingWaiver, targetId: "thread-finding" },
+        { ...findingWaiver, targetType: "reviewer", targetId: "reviewer" },
+      ],
+    });
+    expect(openThreadResult.verdict).toBe("FAIL");
+    expect(openThreadResult.reasons.map((r) => r.code)).toContain("UNRESOLVED_FINDING");
+    expect(openThreadResult.reasons.map((r) => r.code)).not.toContain(
+      "UNCLASSIFIED_UNRESOLVED_THREADS",
+    );
+    expect(openThreadResult.appliedWaivers).toEqual([]);
+  });
+
+  it("disambiguates duplicate finding IDs using qualified reviewer/finding targets", () => {
+    const sha = "c".repeat(40);
+    const value = input();
+    value.snapshot.headSha = sha;
+    check(value).commitSha = sha;
+    reviewer(value).evaluatedCommitSha = sha;
+    reviewer(value).findings = [
+      {
+        id: "shared-id",
+        reviewerId: "reviewer",
+        title: "First shared finding",
+        description: "First",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+    ];
+    value.snapshot.reviewers["other-reviewer"] = {
+      reviewerId: "other-reviewer",
+      reviewerName: "Other Reviewer",
+      status: "COMPLETED",
+      evaluatedCommitSha: sha,
+      isFresh: true,
+      verdict: "COMMENTED",
+      findings: [
+        {
+          id: "shared-id",
+          reviewerId: "other-reviewer",
+          title: "Second shared finding",
+          description: "Second",
+          severity: "HIGH",
+          isBlocking: true,
+          isResolved: false,
+        },
+      ],
+      checkRunConclusion: "success",
+    };
+    value.finalSnapshot.headSha = sha;
+
+    const unqualified = evaluatePolicy({
+      ...value,
+      waivers: [
+        {
+          targetType: "finding",
+          targetId: "shared-id",
+          headSha: sha,
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Ambiguous target",
+          commentId: 910,
+          createdAt: "2026-12-01T12:00:00Z",
+        },
+      ],
+    });
+    expect(unqualified.verdict).toBe("FAIL");
+    expect(unqualified.reasons).toHaveLength(2);
+    expect(unqualified.appliedWaivers).toEqual([]);
+
+    const qualified = evaluatePolicy({
+      ...value,
+      waivers: [
+        {
+          targetType: "finding",
+          targetId: "other-reviewer/shared-id",
+          headSha: sha,
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Scoped to other-reviewer",
+          commentId: 911,
+          createdAt: "2026-12-01T12:00:00Z",
+        },
+      ],
+    });
+    expect(qualified.verdict).toBe("FAIL");
+    expect(qualified.reasons.map((r) => r.subject)).toEqual(["shared-id"]);
+    expect(qualified.appliedWaivers.map((w) => w.targetId)).toEqual(["other-reviewer/shared-id"]);
+  });
+
+  it("does not waive a raw finding ID that equals another reviewer's qualified target", () => {
+    const sha = "e".repeat(40);
+    const value = input();
+    value.snapshot.headSha = sha;
+    check(value).commitSha = sha;
+    reviewer(value).evaluatedCommitSha = sha;
+    reviewer(value).findings = [
+      {
+        id: "f",
+        reviewerId: "reviewer",
+        title: "Qualified target",
+        description: "Scoped finding",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+    ];
+    value.snapshot.reviewers.r1 = {
+      reviewerId: "r1",
+      reviewerName: "R1",
+      status: "COMPLETED",
+      evaluatedCommitSha: sha,
+      isFresh: true,
+      verdict: "COMMENTED",
+      findings: [
+        {
+          id: "reviewer/f",
+          reviewerId: "r1",
+          title: "Raw slash id",
+          description: "Different finding",
+          severity: "HIGH",
+          isBlocking: true,
+          isResolved: false,
+        },
+      ],
+      checkRunConclusion: "success",
+    };
+    value.finalSnapshot.headSha = sha;
+
+    const result = evaluatePolicy({
+      ...value,
+      waivers: [
+        {
+          targetType: "finding",
+          targetId: "reviewer/f",
+          headSha: sha,
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Scoped to reviewer finding f",
+          commentId: 912,
+          createdAt: "2026-12-01T12:00:00Z",
+        },
+      ],
+    });
+
+    expect(result.verdict).toBe("FAIL");
+    expect(result.reasons.map((reason) => reason.subject)).toEqual(["reviewer/f"]);
+    expect(result.appliedWaivers.map((waiver) => waiver.targetId)).toEqual(["reviewer/f"]);
+  });
+
+  it("never waives CI failures, FAILED reviewers, native blocking decisions, STALE snapshots, ERROR execution, or repo rules", () => {
+    const sha = "d".repeat(40);
+    const reviewerWaiver: MaintainerWaiver = {
+      targetType: "reviewer",
+      targetId: "reviewer",
+      headSha: sha,
+      actor: "gordonpn",
+      authorAssociation: "OWNER",
+      reason: "Attempting broad waiver",
+      commentId: 903,
+      createdAt: "2026-12-01T12:00:00Z",
+    };
+    const invalidActorWaiver: MaintainerWaiver = {
+      ...reviewerWaiver,
+      actor: "sneaky[bot]",
+    };
+
+    const failedCi = input();
+    failedCi.snapshot.headSha = sha;
+    check(failedCi).commitSha = sha;
+    check(failedCi).conclusion = "failure";
+    reviewer(failedCi).evaluatedCommitSha = sha;
+    failedCi.finalSnapshot.headSha = sha;
+    expect(evaluatePolicy({ ...failedCi, waivers: [reviewerWaiver] }).verdict).toBe("FAIL");
+
+    const failedReviewer = input();
+    failedReviewer.snapshot.headSha = sha;
+    check(failedReviewer).commitSha = sha;
+    reviewer(failedReviewer).evaluatedCommitSha = sha;
+    reviewer(failedReviewer).status = "FAILED";
+    failedReviewer.finalSnapshot.headSha = sha;
+    const failedRevEval = evaluatePolicy({ ...failedReviewer, waivers: [reviewerWaiver] });
+    expect(failedRevEval.verdict).toBe("ERROR");
+    expect(failedRevEval.reasons.map((r) => r.code)).toContain("REVIEWER_EXECUTION_FAILED");
+    expect(failedRevEval.appliedWaivers).toEqual([]);
+
+    const nativeBlocking = input();
+    nativeBlocking.snapshot.headSha = sha;
+    check(nativeBlocking).commitSha = sha;
+    reviewer(nativeBlocking).evaluatedCommitSha = sha;
+    reviewer(nativeBlocking).verdict = "CHANGES_REQUESTED";
+    nativeBlocking.snapshot.blockingDecisionCount = 1;
+    nativeBlocking.finalSnapshot.headSha = sha;
+    const nativeBlockingEval = evaluatePolicy({ ...nativeBlocking, waivers: [reviewerWaiver] });
+    expect(nativeBlockingEval.verdict).toBe("FAIL");
+    expect(nativeBlockingEval.reasons.map((r) => r.code)).toEqual(["ACTIVE_BLOCKING_DECISIONS"]);
+
+    const stale = input();
+    stale.snapshot.headSha = sha;
+    check(stale).commitSha = sha;
+    reviewer(stale).evaluatedCommitSha = sha;
+    stale.finalSnapshot = { headSha: sha, stateFingerprint: "mutated" };
+    expect(evaluatePolicy({ ...stale, waivers: [reviewerWaiver] }).verdict).toBe("STALE");
+
+    const errored = input();
+    errored.snapshot.headSha = sha;
+    check(errored).commitSha = sha;
+    reviewer(errored).evaluatedCommitSha = sha;
+    errored.finalSnapshot.headSha = sha;
+    errored.executionErrors = ["boom"];
+    expect(evaluatePolicy({ ...errored, waivers: [reviewerWaiver] }).verdict).toBe("ERROR");
+
+    const failedRule = input();
+    failedRule.snapshot.headSha = sha;
+    check(failedRule).commitSha = sha;
+    reviewer(failedRule).evaluatedCommitSha = sha;
+    failedRule.finalSnapshot.headSha = sha;
+    failedRule.repositoryRules = [{ id: "issue-links", satisfied: false }];
+    expect(evaluatePolicy({ ...failedRule, waivers: [reviewerWaiver] }).verdict).toBe("FAIL");
+
+    const rejectedBotWaiver = input();
+    rejectedBotWaiver.snapshot.headSha = sha;
+    check(rejectedBotWaiver).commitSha = sha;
+    reviewer(rejectedBotWaiver).evaluatedCommitSha = sha;
+    reviewer(rejectedBotWaiver).verdict = "CHANGES_REQUESTED";
+    rejectedBotWaiver.finalSnapshot.headSha = sha;
+    const botEval = evaluatePolicy({ ...rejectedBotWaiver, waivers: [invalidActorWaiver] });
+    expect(botEval.verdict).toBe("FAIL");
+    expect(botEval.appliedWaivers).toEqual([]);
   });
 });
