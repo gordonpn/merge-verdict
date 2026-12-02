@@ -36,6 +36,24 @@ function comment(
 }
 
 describe("Codex quota provenance", () => {
+  it("dates persistent quota evidence from its latest update", () => {
+    const updatedAt = "2026-11-18T17:49:37Z";
+    const result = normalizeCodexReviewer({
+      headSha,
+      conversationComments: [comment(quotaState, { updatedAt })],
+    });
+
+    expect(result.rateLimitedAt).toBe(updatedAt);
+  });
+
+  it("does not fall back to an old creation time when an update timestamp is invalid", () => {
+    const result = normalizeCodexReviewer({
+      headSha,
+      conversationComments: [comment(quotaState, { updatedAt: "invalid" })],
+    });
+
+    expect(result.rateLimitedAt).toBeUndefined();
+  });
   it.each([true, false])(
     "preserves inline finding resolution %s during quota exhaustion",
     (isResolved) => {

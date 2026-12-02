@@ -200,7 +200,7 @@ function parseCodexState(input: NormalizerInput): ParsedCodexState | null {
         return null;
       }
       const quotaText = extractCodexQuotaDiagnostic(body);
-      const timestamp = c && "submittedAt" in c ? c.submittedAt : c?.createdAt;
+      const timestamp = c && "submittedAt" in c ? c.submittedAt : (c?.updatedAt ?? c?.createdAt);
       const rateLimitedAt = parseIsoTimestamp(timestamp);
       return {
         state: parsed.data,

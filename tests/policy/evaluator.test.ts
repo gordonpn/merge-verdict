@@ -59,6 +59,125 @@ function reviewer(value: Fixture) {
 }
 
 describe("evaluatePolicy decision matrix", () => {
+  it("retains stale reasons alongside unrecoverable execution errors", () => {
+    const value = input();
+    value.config.requiredReviewers = [];
+    value.config.requiredReviewerGroups = [
+      { name: "mixed", reviewers: ["reviewer", "fallback", "pending"], minCompleted: 2 },
+    ];
+    const original = reviewer(value);
+    original.status = "FAILED";
+    value.snapshot.reviewers.fallback = { ...original, reviewerId: "fallback" };
+    value.snapshot.reviewers.pending = {
+      ...original,
+      reviewerId: "pending",
+      status: "PENDING",
+      isFresh: false,
+      evaluatedCommitSha: "older",
+    };
+
+    const result = evaluatePolicy(value);
+
+    expect(result.verdict).toBe("ERROR");
+    expect(result.reasons).toEqual([
+      { condition: 2, outcome: "ERROR", code: "REVIEWER_EXECUTION_FAILED", subject: "fallback" },
+      { condition: 2, outcome: "ERROR", code: "REVIEWER_EXECUTION_FAILED", subject: "reviewer" },
+      { condition: 5, outcome: "PENDING", code: "REVIEWER_GROUP_STALE", subject: "mixed" },
+    ]);
+  });
+  it("evaluates overlapping pools independently with deterministic group ordering", () => {
+    const value = input();
+    value.config.requiredReviewers = [];
+    value.config.requiredReviewerGroups = [
+      { name: "z", reviewers: ["reviewer"], minCompleted: 1 },
+      { name: "a", reviewers: ["reviewer"], minCompleted: 1 },
+      { reviewers: ["reviewer"], minCompleted: 1 },
+    ];
+
+    const result = evaluatePolicy(value);
+
+    expect(result.verdict).toBe("PASS");
+    expect(result.reasons).toEqual([]);
+  });
+
+  it("uses only the exemptions needed for a group and never repeats strict failure reasons", () => {
+    const value = input();
+    value.config.allowAdvisoryExemptions = true;
+    value.config.requiredReviewers = [];
+    value.config.requiredReviewerGroups = [
+      { reviewers: ["reviewer", "fallback"], minCompleted: 1 },
+    ];
+    const original = reviewer(value);
+    original.status = "RATE_LIMITED";
+    original.verdict = "NONE";
+    original.rateLimitedAt = "2026-11-10T00:00:00Z";
+    value.snapshot.reviewers.fallback = { ...original, reviewerId: "fallback" };
+
+    expect(evaluatePolicy(value)).toMatchObject({
+      verdict: "PASS",
+      exemptedReviewerIds: ["fallback"],
+    });
+
+    value.config.requiredReviewers = ["reviewer"];
+    original.status = "FAILED";
+    const fallback = value.snapshot.reviewers.fallback;
+    if (!fallback) throw new Error("Fixture requires fallback");
+    fallback.status = "FAILED";
+    const failed = evaluatePolicy(value);
+    expect(failed.verdict).toBe("ERROR");
+    expect(
+      failed.reasons
+        .filter((reason) => reason.code === "REVIEWER_EXECUTION_FAILED")
+        .map((reason) => reason.subject),
+    ).toEqual(["reviewer", "fallback"]);
+  });
+  it.each(["missing", "pending"])(
+    "counts a waived stale group member once with %s fallback",
+    (fallback) => {
+      const value = input();
+      const sha = "a".repeat(40);
+      value.snapshot.headSha = sha;
+      value.finalSnapshot.headSha = sha;
+      check(value).commitSha = sha;
+      value.config.requiredReviewers = [];
+      value.config.requiredReviewerGroups = [
+        { name: "pair", reviewers: ["reviewer", "fallback"], minCompleted: 2 },
+      ];
+      const original = reviewer(value);
+      original.isFresh = false;
+      original.evaluatedCommitSha = "older";
+      if (fallback === "pending")
+        value.snapshot.reviewers.fallback = {
+          ...original,
+          reviewerId: "fallback",
+          status: "PENDING",
+          isFresh: true,
+          evaluatedCommitSha: sha,
+          verdict: "NONE",
+        };
+      const waiver: MaintainerWaiver = {
+        targetType: "reviewer",
+        targetId: "reviewer",
+        headSha: sha,
+        actor: "owner",
+        authorAssociation: "OWNER",
+        reason: "Accepted stale evidence",
+        commentId: 901,
+        createdAt: "2026-11-11T00:00:00Z",
+      };
+
+      const result = evaluatePolicy({ ...value, waivers: [waiver] });
+
+      expect(result.verdict).toBe("PENDING");
+      expect(result.reasons).toContainEqual({
+        condition: 2,
+        outcome: "PENDING",
+        code: "REVIEWER_GROUP_INCOMPLETE",
+        subject: "pair",
+      });
+      expect(result.appliedWaivers).toEqual([waiver]);
+    },
+  );
   it("reevaluates a timeout deadline with unchanged evidence fingerprints", () => {
     const value = input();
     value.config.allowAdvisoryExemptions = true;
@@ -1294,12 +1413,14 @@ describe("rate-limit timeout exemptions", () => {
     }
     const staleEval = evaluatePolicy(staleFallback);
     expect(staleEval.verdict).toBe("PENDING");
-    expect(staleEval.reasons).toContainEqual({
-      condition: 5,
-      outcome: "PENDING",
-      code: "REVIEWER_GROUP_STALE",
-      subject: "ai-quorum",
-    });
+    expect(staleEval.reasons).toEqual([
+      {
+        condition: 5,
+        outcome: "PENDING",
+        code: "REVIEWER_GROUP_STALE",
+        subject: "ai-quorum",
+      },
+    ]);
 
     // Active CHANGES_REQUESTED on another group member still fails Condition 4 even when fallback passes.
     const conflictingDecision = makeGroupInput(1);

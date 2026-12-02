@@ -2,6 +2,14 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-12-02: Count distinct quorum members and pair quota evidence
+
+- Decision: Count each reviewer once per fallback pool, including waived stale completions. Keep pools independent. Prefer eligible quota comments over generic check text and use the selected artifact's own timestamp, retaining current-head check provenance. Treat generic usage-limit and budget prose conservatively and honor explicit short retries.
+- Rationale: Counting a waived stale completion twice allowed an unmet pool to pass. Mixing a new diagnostic with an older timestamp could shorten the configured wait; generic budget wording could misclassify a short cooldown as an immediately exempt quota lockout.
+- Rejected alternatives: Rejecting reviewer reuse across pools changes the existing pooled configuration semantics. Combining timestamps from separate artifacts or silently reducing timeout defaults weakens the evidence boundary.
+- Evidence: Regression tests reproduce double-counted waiver passes, edited persistent timestamps, ignored newer quota comments and short retry misclassification. Coverage checks retain existing thresholds.
+- Origin: [Fallback reviewer groups](https://github.com/gordonpn/merge-verdict/issues/206), [implementation review](https://github.com/gordonpn/merge-verdict/pull/209).
+
 ## 2026-11-30: Bound large comment histories and update the trusted publisher pin
 
 - Decision: Keep the comment-list subprocess buffer at 32 MiB and update the workflow's immutable publisher checkout to the committed buffer fix. Responses above that bound fail before the publisher's separate comment or provenance creation; upstream may already have posted its persistent review.

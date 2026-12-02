@@ -5,8 +5,7 @@ import type { RateLimitWindow } from "../models/reviewer.js";
 const IsoDatetimeSchema = z.string().datetime();
 const LONG_WINDOW_RATE_LIMIT_PATTERNS = [
   /\binsufficient remaining quota\b/i,
-  /\b(?:codex\s+)?usage limits?\b/i,
-  /\breview budget\b/i,
+  /\bcodex\s+usage limits?\b/i,
   /\bfor the last \d+ days?\b/i,
   /\b(?:daily|weekly|monthly|billing)\s+(?:review\s+)?(?:limit|quota|budget|cycle|period)\b/i,
   /\b(?:in|for|after|wait)\s+(?:about\s+)?(?:[2-9]|\d{2,})\s+hours?\b/i,
@@ -16,6 +15,16 @@ const LONG_WINDOW_RATE_LIMIT_PATTERNS = [
 
 /** Classifies rate-limit text as a short burst cooldown or a multi-hour/multi-day quota lockout. */
 export function classifyRateLimitWindow(text: string): RateLimitWindow {
+  const retry = text.match(
+    /\b(?:retry|try again|resets?|wait)\s+(?:in|after|for)\s+(\d+)\s+(seconds?|minutes?|hours?)\b/i,
+  );
+  if (retry) {
+    const amount = Number(retry[1]);
+    const unit = retry[2]?.toLowerCase();
+    if (unit?.startsWith("hour")) return amount >= 2 ? "long_window" : "burst";
+    if (unit?.startsWith("second")) return amount >= 7200 ? "long_window" : "burst";
+    return amount >= 120 ? "long_window" : "burst";
+  }
   return LONG_WINDOW_RATE_LIMIT_PATTERNS.some((pattern) =>
     new RegExp(pattern.source, pattern.flags).test(text),
   )

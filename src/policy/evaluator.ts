@@ -239,7 +239,7 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
               emittedExecutionFailures.add(failedId);
             }
           }
-        } else if (consumed.size + completedStale.length < group.minCompleted) {
+        } else if (new Set([...consumed, ...completedStale]).size < group.minCompleted) {
           add(2, "PENDING", "REVIEWER_GROUP_INCOMPLETE", subject);
         }
       }
