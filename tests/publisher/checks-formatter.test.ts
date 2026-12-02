@@ -343,6 +343,64 @@ describe("formatChecksReport", () => {
     ]);
   });
 
+  it("keeps a raw slash finding id visible when the waiver names the qualified form", () => {
+    const input = createReviewSnapshot({
+      repository: "owner/repo",
+      pullRequestNumber: 1,
+      headSha: "head",
+      baseSha: "base",
+      isDraft: false,
+      capturedAt: evaluatedAt,
+      reviewers: {
+        reviewer: {
+          reviewerId: "reviewer",
+          reviewerName: "Reviewer",
+          status: "COMPLETED",
+          evaluatedCommitSha: "head",
+          isFresh: true,
+          verdict: "COMMENTED",
+          findings: [finding({ id: "f", title: "Qualified target" })],
+          checkRunConclusion: "success",
+        },
+        r1: {
+          reviewerId: "r1",
+          reviewerName: "R1",
+          status: "COMPLETED",
+          evaluatedCommitSha: "head",
+          isFresh: true,
+          verdict: "COMMENTED",
+          findings: [finding({ id: "reviewer/f", reviewerId: "r1", title: "Raw slash id" })],
+          checkRunConclusion: "success",
+        },
+      },
+      checkRuns: {
+        test: { name: "test", status: "completed", conclusion: "success", commitSha: "head" },
+      },
+      unresolvedThreadCount: 0,
+      blockingDecisionCount: 0,
+    });
+    const text = formatChecksReport(input, {
+      verdict: "FAIL",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [
+        {
+          targetType: "finding",
+          targetId: "reviewer/f",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Scoped waiver",
+          commentId: 701,
+          createdAt: evaluatedAt,
+        },
+      ],
+    }).output.text;
+
+    expect(text).toContain("Raw slash id");
+    expect(text).not.toContain("Qualified target");
+  });
+
   it("reserves report space for Applied waivers even when unresolved findings exceed the row budget", () => {
     const manyFindings = Array.from({ length: 80 }, (_, index) =>
       finding({

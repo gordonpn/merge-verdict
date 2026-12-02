@@ -1001,6 +1001,66 @@ describe("rate-limit timeout exemptions", () => {
     expect(qualified.appliedWaivers.map((w) => w.targetId)).toEqual(["other-reviewer/shared-id"]);
   });
 
+  it("does not waive a raw finding ID that equals another reviewer's qualified target", () => {
+    const sha = "e".repeat(40);
+    const value = input();
+    value.snapshot.headSha = sha;
+    check(value).commitSha = sha;
+    reviewer(value).evaluatedCommitSha = sha;
+    reviewer(value).findings = [
+      {
+        id: "f",
+        reviewerId: "reviewer",
+        title: "Qualified target",
+        description: "Scoped finding",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+    ];
+    value.snapshot.reviewers.r1 = {
+      reviewerId: "r1",
+      reviewerName: "R1",
+      status: "COMPLETED",
+      evaluatedCommitSha: sha,
+      isFresh: true,
+      verdict: "COMMENTED",
+      findings: [
+        {
+          id: "reviewer/f",
+          reviewerId: "r1",
+          title: "Raw slash id",
+          description: "Different finding",
+          severity: "HIGH",
+          isBlocking: true,
+          isResolved: false,
+        },
+      ],
+      checkRunConclusion: "success",
+    };
+    value.finalSnapshot.headSha = sha;
+
+    const result = evaluatePolicy({
+      ...value,
+      waivers: [
+        {
+          targetType: "finding",
+          targetId: "reviewer/f",
+          headSha: sha,
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Scoped to reviewer finding f",
+          commentId: 912,
+          createdAt: "2026-12-01T12:00:00Z",
+        },
+      ],
+    });
+
+    expect(result.verdict).toBe("FAIL");
+    expect(result.reasons.map((reason) => reason.subject)).toEqual(["reviewer/f"]);
+    expect(result.appliedWaivers.map((waiver) => waiver.targetId)).toEqual(["reviewer/f"]);
+  });
+
   it("never waives CI failures, FAILED reviewers, native blocking decisions, STALE snapshots, ERROR execution, or repo rules", () => {
     const sha = "d".repeat(40);
     const reviewerWaiver: MaintainerWaiver = {

@@ -1,7 +1,11 @@
 import type { MergeVerdictConfig } from "../models/config.js";
 import type { ReviewerExecutionRecord } from "../models/reviewer.js";
 import { canonicalizeCommitSha, type ReviewSnapshot } from "../models/snapshot.js";
-import { type MaintainerWaiver, MaintainerWaiverSchema } from "./waivers.js";
+import {
+  isQualifiedFindingTarget,
+  type MaintainerWaiver,
+  MaintainerWaiverSchema,
+} from "./waivers.js";
 
 export type PolicyVerdict = "PASS" | "PENDING" | "FAIL" | "STALE" | "ERROR";
 export interface PolicyReason {
@@ -158,6 +162,7 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
   ): MaintainerWaiver | undefined => {
     const qualified = findingWaivers.get(`${reviewerId.toLowerCase()}/${findingId}`);
     if (qualified) return qualified;
+    if (isQualifiedFindingTarget(findingId)) return undefined;
     return (unresolvedFindingIdCounts.get(findingId) ?? 0) === 1
       ? findingWaivers.get(findingId)
       : undefined;

@@ -55,15 +55,24 @@ function nextWhitespaceToken(
   return { value: text.slice(cursor, tokenEnd), endIndex: tokenEnd };
 }
 
+/**
+ * Reports whether a finding waiver target uses the qualified `<reviewer-id>/<finding-id>` form.
+ * A raw finding ID must not be matched against a qualified target, even when the ID itself contains `/`.
+ */
+export function isQualifiedFindingTarget(targetId: string): boolean {
+  const slashIndex = targetId.indexOf("/");
+  return slashIndex > 0 && slashIndex < targetId.length - 1;
+}
+
 function normalizeWaiverTargetId(targetType: WaiverTargetType, rawTargetId: string): string {
   if (targetType === "reviewer") {
     return rawTargetId.toLowerCase();
   }
-  const slashIndex = rawTargetId.indexOf("/");
-  if (slashIndex > 0 && slashIndex < rawTargetId.length - 1) {
-    return `${rawTargetId.slice(0, slashIndex).toLowerCase()}/${rawTargetId.slice(slashIndex + 1)}`;
+  if (!isQualifiedFindingTarget(rawTargetId)) {
+    return rawTargetId;
   }
-  return rawTargetId;
+  const slashIndex = rawTargetId.indexOf("/");
+  return `${rawTargetId.slice(0, slashIndex).toLowerCase()}/${rawTargetId.slice(slashIndex + 1)}`;
 }
 
 function parseWaiverCommand(line: string): {
@@ -118,23 +127,85 @@ function parseWaiverCommand(line: string): {
   };
 }
 
-function detectOpeningFence(trimmedLine: string): { char: string; length: number } | null {
-  const fenceChar = trimmedLine.charAt(0);
+const LIST_MARKER_HEAD = /^ {0,3}(?:[-+*]|\d{1,9}[.)])/;
+
+/**
+ * Reads one list marker. One to four spaces after the marker belong to the marker.
+ * Five or more spaces, or a tab, start an indented code block one column after the marker.
+ */
+function readListMarker(rest: string): { consumed: number; indentedCode: boolean } | null {
+  const head = LIST_MARKER_HEAD.exec(rest);
+  if (!head) return null;
+  const whitespace = /^[ \t]+/.exec(rest.slice(head[0].length));
+  if (!whitespace) return null;
+  const padding = whitespace[0];
+  if (padding.length > 4 || padding.includes("\t")) {
+    return { consumed: head[0].length + 1, indentedCode: true };
+  }
+  return { consumed: head[0].length + padding.length, indentedCode: false };
+}
+
+/** Column where a list item's content starts, after one or more markers on this line. */
+function listContentColumnOf(rawLine: string): number | null {
+  let rest = rawLine;
+  let column = 0;
+  let found = false;
+  while (true) {
+    const marker = readListMarker(rest);
+    if (!marker) break;
+    found = true;
+    column += marker.consumed;
+    if (marker.indentedCode) break;
+    rest = rest.slice(marker.consumed);
+  }
+  return found ? column : null;
+}
+
+function detectOpeningFence(
+  rawLine: string,
+  listContentColumn: number,
+): { char: string; length: number; indent: number } | null {
+  const isIndentedCodeLine = rawLine.startsWith("    ") || /^ {0,3}\t/.test(rawLine);
+  let rest = rawLine;
+  let consumed = 0;
+  const inListItem = listContentColumn > 0 && rawLine.startsWith(" ".repeat(listContentColumn));
+  if (inListItem) {
+    rest = rawLine.slice(listContentColumn);
+    // Four or more columns past the item content column is an indented code block, not a fence.
+    if (/^(?: {4}|\t)/.test(rest)) return null;
+    consumed = listContentColumn;
+  } else if (isIndentedCodeLine) {
+    // A top-level indented code line is not a fence. List items can contain a fence past that column.
+    return null;
+  }
+
+  while (true) {
+    const marker = readListMarker(rest);
+    if (!marker) break;
+    if (marker.indentedCode) return null;
+    consumed += marker.consumed;
+    rest = rest.slice(marker.consumed);
+  }
+
+  const candidate = rest.trim();
+  const fenceChar = candidate.charAt(0);
   if (fenceChar !== "`" && fenceChar !== "~") {
     return null;
   }
   let length = 0;
-  while (length < trimmedLine.length && trimmedLine.charAt(length) === fenceChar) {
+  while (length < candidate.length && candidate.charAt(length) === fenceChar) {
     length++;
   }
   if (length < 3) {
     return null;
   }
   // CommonMark forbids additional backticks in a backtick fence info string, preventing inline snippets from trapping state.
-  if (fenceChar === "`" && trimmedLine.indexOf("`", length) !== -1) {
+  if (fenceChar === "`" && candidate.indexOf("`", length) !== -1) {
     return null;
   }
-  return { char: fenceChar, length };
+  // Closing fences may sit at most three spaces past the container content column.
+  // That column is `consumed`; the opening fence's own extra indent does not widen it.
+  return { char: fenceChar, length, indent: consumed };
 }
 
 function normalizeAssociation(value: string | null | undefined): WaiverAuthorAssociation | null {
@@ -214,21 +285,27 @@ export function parseMaintainerWaivers(
 
     let activeFenceChar = "";
     let activeFenceLength = 0;
+    let activeFenceIndent = 0;
+    // shortcut: columns record marker padding of 1-4 spaces, not tab stops, upgrade if a rendered fence can still carry a live waiver
+    let listColumns: number[] = [];
     let inBlockquote = false;
     const lines = comment.body.split(/\r?\n/);
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
       const rawLine = lines[lineIndex] ?? "";
       const trimmed = rawLine.trim();
-      const isIndentedCodeLine = rawLine.startsWith("    ") || /^ {0,3}\t/.test(rawLine);
+      const isTabIndented = /^ {0,3}\t/.test(rawLine);
+      const leadingSpaces = /^ */.exec(rawLine)?.[0].length ?? 0;
       if (activeFenceLength > 0) {
         const isClosingFence =
-          !isIndentedCodeLine &&
+          !/^[ \t]*\t/.test(rawLine) &&
+          leadingSpaces <= activeFenceIndent + 3 &&
           trimmed.length >= activeFenceLength &&
           [...trimmed].every((character) => character === activeFenceChar);
         if (isClosingFence) {
           activeFenceChar = "";
           activeFenceLength = 0;
+          activeFenceIndent = 0;
         }
         continue;
       }
@@ -240,19 +317,40 @@ export function parseMaintainerWaivers(
 
       if (trimmed.startsWith(">")) {
         inBlockquote = true;
+        listColumns = [];
         continue;
       }
 
-      // CommonMark treats >=4 leading spaces or leading tabs (outside 0-3 spaces) as indented code blocks, not fences or commands.
-      if (isIndentedCodeLine) {
-        continue;
+      const contentColumn = listContentColumnOf(rawLine);
+      if (contentColumn !== null) {
+        while (
+          listColumns.length > 0 &&
+          leadingSpaces < (listColumns[listColumns.length - 1] ?? 0)
+        ) {
+          listColumns.pop();
+        }
+        listColumns.push(contentColumn);
+      } else if (!isTabIndented) {
+        while (
+          listColumns.length > 0 &&
+          leadingSpaces < (listColumns[listColumns.length - 1] ?? 0)
+        ) {
+          listColumns.pop();
+        }
       }
 
-      const openingFence = detectOpeningFence(trimmed);
+      const openingFence = detectOpeningFence(rawLine, listColumns[listColumns.length - 1] ?? 0);
       if (openingFence !== null) {
         inBlockquote = false;
         activeFenceChar = openingFence.char;
         activeFenceLength = openingFence.length;
+        activeFenceIndent = openingFence.indent;
+        continue;
+      }
+
+      // CommonMark treats >=4 leading spaces or leading tabs (outside 0-3 spaces) as indented code blocks, not fences or commands.
+      const isIndentedCodeLine = rawLine.startsWith("    ") || isTabIndented;
+      if (isIndentedCodeLine) {
         continue;
       }
 

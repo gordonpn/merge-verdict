@@ -4,7 +4,11 @@ import {
   type ReviewSnapshot,
   ReviewSnapshotSchema,
 } from "../models/index.js";
-import { type MaintainerWaiver, MaintainerWaiverSchema } from "../policy/waivers.js";
+import {
+  isQualifiedFindingTarget,
+  type MaintainerWaiver,
+  MaintainerWaiverSchema,
+} from "../policy/waivers.js";
 
 export interface ChecksReportOptions {
   readonly verdict: "PASS" | "PENDING" | "FAIL" | "STALE" | "ERROR";
@@ -159,6 +163,7 @@ export function formatChecksReport(
         if (waivedReviewers.has(reviewerId.toLowerCase())) return false;
         const qualifiedId = `${reviewerId.toLowerCase()}/${finding.id}`;
         if (waivedFindings.has(qualifiedId)) return false;
+        if (isQualifiedFindingTarget(finding.id)) return true;
         return !(
           (unresolvedFindingCounts.get(finding.id) ?? 0) === 1 && waivedFindings.has(finding.id)
         );
