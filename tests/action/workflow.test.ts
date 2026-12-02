@@ -2,7 +2,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { ALLOWED_WORKFLOW_RUN_NAMES, extractPullRequestNumber } from "../../src/action/index.js";
+import {
+  ALLOWED_REVIEWER_BOTS,
+  ALLOWED_WORKFLOW_RUN_NAMES,
+  extractPullRequestNumber,
+} from "../../src/action/index.js";
 
 const workflowDirectory = fileURLToPath(new URL("../../.github/workflows/", import.meta.url));
 const policyPath = fileURLToPath(new URL("../../.github/merge-verdict.yml", import.meta.url));
@@ -191,6 +195,10 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).toContain("github.event.sender.type == 'User'");
     expect(evaluateIf).toContain("!endsWith(github.event.sender.login, '[bot]')");
     expect(evaluateIf).toContain("github.event.review.user.login == github.event.sender.login");
+    expect(evaluateIf).toContain(
+      `contains(fromJSON('${JSON.stringify([...ALLOWED_REVIEWER_BOTS])}'), github.event.review.user.login)`,
+    );
+    expect(evaluateIf).toContain("!endsWith(github.event.review.user.login, '[bot]')");
     expect(evaluateIf).toContain(
       'contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'), github.event.review.author_association)',
     );
