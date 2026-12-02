@@ -4,11 +4,13 @@ import {
   type ReviewSnapshot,
   ReviewSnapshotSchema,
 } from "../models/index.js";
+import { type MaintainerWaiver, MaintainerWaiverSchema } from "../policy/waivers.js";
 
 export interface ChecksReportOptions {
   readonly verdict: "PASS" | "PENDING" | "FAIL" | "STALE" | "ERROR";
   readonly evaluatedAt: string;
   readonly requiredChecks: readonly string[];
+  readonly appliedWaivers?: readonly MaintainerWaiver[];
 }
 
 export interface CheckAnnotation {
@@ -28,6 +30,7 @@ const OptionsSchema = z.object({
   verdict: z.enum(["PASS", "PENDING", "FAIL", "STALE", "ERROR"]),
   evaluatedAt: z.string().max(40).datetime(),
   requiredChecks: z.array(z.string().min(1)),
+  appliedWaivers: z.array(MaintainerWaiverSchema).optional(),
 });
 
 function compare(a: string, b: string): number {
@@ -201,6 +204,27 @@ export function formatChecksReport(
     "No unresolved findings",
     "finding",
   );
+  const sortedWaivers = [...(settings.appliedWaivers ?? [])].sort(
+    (left, right) =>
+      compare(left.targetType, right.targetType) || compare(left.targetId, right.targetId),
+  );
+  if (sortedWaivers.length > 0) {
+    section(
+      "Applied waivers",
+      ["Target Type", "Target", "Commit SHA", "Actor", "Association", "Reason", "Comment ID"],
+      sortedWaivers.map((waiver) => [
+        waiver.targetType,
+        waiver.targetId,
+        waiver.headSha,
+        waiver.actor,
+        waiver.authorAssociation,
+        waiver.reason,
+        String(waiver.commentId),
+      ]),
+      "No applied waivers",
+      "waiver",
+    );
+  }
   const annotations = findings.flatMap((finding) => {
     const value = annotation(finding);
     return value === undefined ? [] : [value];
@@ -208,10 +232,11 @@ export function formatChecksReport(
   const annotationBatches: CheckAnnotation[][] = [];
   for (let start = 0; start < annotations.length; start += 50)
     annotationBatches.push(annotations.slice(start, start + 50));
+  const waiverSummary = sortedWaivers.length > 0 ? `, ${sortedWaivers.length} applied waivers` : "";
   return {
     output: {
       title: `Merge Verdict: ${settings.verdict}`,
-      summary: `${settings.verdict}: ${reviewers.length} reviewer records, ${requiredChecks.length} required checks, ${findings.length} unresolved findings. Evaluated ${settings.evaluatedAt}.`,
+      summary: `${settings.verdict}: ${reviewers.length} reviewer records, ${requiredChecks.length} required checks, ${findings.length} unresolved findings${waiverSummary}. Evaluated ${settings.evaluatedAt}.`,
       text,
     },
     annotationBatches,

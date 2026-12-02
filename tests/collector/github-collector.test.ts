@@ -57,7 +57,8 @@ function createIssueComment(id: number, body: string): object {
   return {
     id,
     body,
-    user: { login: "review-bot" },
+    user: { login: "review-bot", type: "User" },
+    author_association: "COLLABORATOR",
     updated_at: "2026-10-01T12:00:00Z",
   };
 }
@@ -328,9 +329,12 @@ describe("GitHubCollector", () => {
       }),
     ]);
     expect(result.conversationComments.map((comment) => comment.id)).toEqual([1, 2]);
-    expect(result.conversationComments[0]?.bodyDigest).toBe(
-      createHash("sha256").update("summary body").digest("hex"),
-    );
+    expect(result.conversationComments[0]).toMatchObject({
+      authorLogin: "review-bot",
+      authorType: "User",
+      authorAssociation: "COLLABORATOR",
+      bodyDigest: createHash("sha256").update("summary body").digest("hex"),
+    });
     expect(result.reviews.map((review) => review.state)).toEqual(["APPROVED", "CHANGES_REQUESTED"]);
     expect(result.checkRuns.map((run) => run.name)).toEqual(["tests", "lint"]);
     expect(result.checkRuns[0]?.output).toEqual({

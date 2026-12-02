@@ -249,4 +249,39 @@ describe("formatChecksReport", () => {
       ).toContain("MISSING");
     },
   );
+  it("renders an Applied waivers audit table and summary count when waivers were applied", () => {
+    const report = formatChecksReport(snapshot(), {
+      verdict: "PASS",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [
+        {
+          targetType: "reviewer",
+          targetId: "deepseek-review",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "OWNER",
+          reason: "Confirmed false positive | safe",
+          commentId: 501,
+          createdAt: evaluatedAt,
+        },
+      ],
+    });
+    expect(report.output.summary).toContain("1 applied waivers");
+    expect(report.output.text).toContain("## Applied waivers");
+    expect(report.output.text).toContain("deepseek-review");
+    expect(report.output.text).toContain("gordonpn");
+    expect(report.output.text).toContain("OWNER");
+    expect(report.output.text).toContain("Confirmed false positive &#124; safe");
+    expect(report.output.text).toContain("501");
+
+    const noWaiverReport = formatChecksReport(snapshot(), {
+      verdict: "PASS",
+      evaluatedAt,
+      requiredChecks: ["test"],
+      appliedWaivers: [],
+    });
+    expect(noWaiverReport.output.summary).not.toContain("applied waivers");
+    expect(noWaiverReport.output.text).not.toContain("## Applied waivers");
+  });
 });

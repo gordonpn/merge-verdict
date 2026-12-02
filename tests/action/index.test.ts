@@ -1500,4 +1500,116 @@ describe("runAction end-to-end orchestration", () => {
       }),
     );
   });
+
+  it("applies authorized head-SHA maintainer waivers end to end and rejects stale or unprivileged waivers", async () => {
+    const prFixture = createPullRequestFixture();
+    const policyWithDeepSeek = [
+      "required_checks:",
+      "  - ci / test",
+      "required_reviewers:",
+      "  - deepseek-review",
+      "approval:",
+      "  required_check: merge-verdict",
+    ].join("\n");
+    const blockingReview = {
+      id: 201,
+      reviewerLogin: "github-actions[bot]",
+      state: "COMMENTED" as const,
+      commitSha: prFixture.headSha,
+      submittedAt: "2026-12-01T12:00:00Z",
+      body: [
+        "## Verdict: REQUEST CHANGES",
+        "",
+        "## Material Findings",
+        "",
+        "### 1. HIGH: False positive finding",
+        "Details.",
+      ].join("\n"),
+      bodyDigest: "deepseek-fp",
+    };
+
+    const authorizedFixture = createPullRequestFixture({
+      policyContent: policyWithDeepSeek,
+      reviews: [blockingReview],
+      conversationComments: [
+        {
+          id: 999,
+          authorLogin: "gordonpn",
+          authorType: "User",
+          authorAssociation: "OWNER",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${prFixture.headSha} --reason False positive verified in review`,
+          bodyDigest: "waiver-digest",
+          createdAt: "2026-12-01T12:05:00Z",
+          updatedAt: null,
+        },
+      ],
+    });
+    const checks = createChecksFixture();
+    const passRun = await runAction({
+      env: baseEnv(),
+      checksClient: checks.client,
+      collector: { collectPullRequest: vi.fn().mockResolvedValue(authorizedFixture) },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(passRun.verdict).toBe("PASS");
+    expect(passRun.report).toContain("## Applied waivers");
+    expect(passRun.report).toContain("False positive verified in review");
+    expect(checks.createCheckRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conclusion: "success",
+        output: expect.objectContaining({
+          summary: expect.stringContaining("1 applied waivers"),
+        }),
+      }),
+    );
+
+    const unauthorizedFixture = createPullRequestFixture({
+      policyContent: policyWithDeepSeek,
+      reviews: [blockingReview],
+      conversationComments: [
+        {
+          id: 1000,
+          authorLogin: "contributor",
+          authorType: "User",
+          authorAssociation: "CONTRIBUTOR",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${prFixture.headSha} --reason Unauthorized waiver`,
+          bodyDigest: "unauth-digest",
+          createdAt: "2026-12-01T12:05:00Z",
+          updatedAt: null,
+        },
+      ],
+    });
+    const failUnauthorized = await runAction({
+      env: baseEnv(),
+      collector: { collectPullRequest: vi.fn().mockResolvedValue(unauthorizedFixture) },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(failUnauthorized.verdict).toBe("FAIL");
+
+    const staleShaFixture = createPullRequestFixture({
+      policyContent: policyWithDeepSeek,
+      reviews: [blockingReview],
+      conversationComments: [
+        {
+          id: 1001,
+          authorLogin: "gordonpn",
+          authorType: "User",
+          authorAssociation: "OWNER",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${"f".repeat(40)} --reason Older commit waiver`,
+          bodyDigest: "stale-digest",
+          createdAt: "2026-12-01T12:05:00Z",
+          updatedAt: null,
+        },
+      ],
+    });
+    const failStaleSha = await runAction({
+      env: baseEnv(),
+      collector: { collectPullRequest: vi.fn().mockResolvedValue(staleShaFixture) },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(failStaleSha.verdict).toBe("FAIL");
+  });
 });

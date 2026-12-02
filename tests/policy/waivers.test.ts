@@ -1,0 +1,200 @@
+import { describe, expect, it } from "vitest";
+import type { GitHubConversationComment } from "../../src/collector/github-collector.js";
+import { isAuthorizedWaiverActor, parseMaintainerWaivers } from "../../src/policy/waivers.js";
+
+const HEAD_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const OTHER_SHA = "1111111111111111111111111111111111111111";
+
+function comment(overrides: Partial<GitHubConversationComment> = {}): GitHubConversationComment {
+  return {
+    id: 100,
+    authorLogin: "gordonpn",
+    authorType: "User",
+    authorAssociation: "OWNER",
+    body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Verified false positive`,
+    bodyDigest: "digest",
+    createdAt: "2026-12-01T12:00:00Z",
+    updatedAt: null,
+    ...overrides,
+  };
+}
+
+describe("isAuthorizedWaiverActor", () => {
+  it.each(["OWNER", "MEMBER", "COLLABORATOR"])(
+    "authorizes human User comments with association %s",
+    (association) => {
+      expect(
+        isAuthorizedWaiverActor({
+          authorLogin: "maintainer",
+          authorType: "User",
+          authorAssociation: association,
+        }),
+      ).toBe(true);
+    },
+  );
+
+  it.each([
+    { authorLogin: null, authorType: "User", authorAssociation: "OWNER" },
+    { authorLogin: "", authorType: "User", authorAssociation: "OWNER" },
+    { authorLogin: "helper[bot]", authorType: "User", authorAssociation: "OWNER" },
+    { authorLogin: "maintainer", authorType: "Bot", authorAssociation: "OWNER" },
+    { authorLogin: "maintainer", authorType: null, authorAssociation: "OWNER" },
+    { authorLogin: "maintainer", authorType: "User", authorAssociation: "CONTRIBUTOR" },
+    { authorLogin: "maintainer", authorType: "User", authorAssociation: "FIRST_TIME_CONTRIBUTOR" },
+    { authorLogin: "maintainer", authorType: "User", authorAssociation: "NONE" },
+    { authorLogin: "maintainer", authorType: "User", authorAssociation: null },
+  ])("rejects unauthorized author %o fail-closed", (actor) => {
+    expect(isAuthorizedWaiverActor(actor)).toBe(false);
+  });
+});
+
+describe("parseMaintainerWaivers", () => {
+  it("parses valid reviewer and finding waivers across authorized associations and canonicalizes SHA", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 10,
+          authorLogin: "owner-user",
+          authorAssociation: "OWNER",
+          body: [
+            `/merge-verdict waive reviewer DeepSeek-Review sha ${HEAD_SHA.toUpperCase()} --reason False positive on line 285`,
+            `/merge-verdict waive finding pr-agent:4f6861d5b89f sha ${HEAD_SHA} --reason Intentional fork refresh`,
+          ].join("\n"),
+        }),
+        comment({
+          id: 11,
+          authorLogin: "member-user",
+          authorAssociation: "MEMBER",
+          body: `/merge-verdict waive reviewer Sourcery-AI sha ${HEAD_SHA} --reason Quota reset pending`,
+          createdAt: "2026-12-01T12:01:00Z",
+        }),
+        comment({
+          id: 12,
+          authorLogin: "collab-user",
+          authorAssociation: "COLLABORATOR",
+          body: `/merge-verdict waive finding Finding-Case-Sensitive sha ${HEAD_SHA} --reason Covered by unit tests`,
+          createdAt: "2026-12-01T12:02:00Z",
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers).toEqual([
+      {
+        targetType: "finding",
+        targetId: "Finding-Case-Sensitive",
+        headSha: HEAD_SHA,
+        actor: "collab-user",
+        authorAssociation: "COLLABORATOR",
+        reason: "Covered by unit tests",
+        commentId: 12,
+        createdAt: "2026-12-01T12:02:00Z",
+      },
+      {
+        targetType: "finding",
+        targetId: "pr-agent:4f6861d5b89f",
+        headSha: HEAD_SHA,
+        actor: "owner-user",
+        authorAssociation: "OWNER",
+        reason: "Intentional fork refresh",
+        commentId: 10,
+        createdAt: "2026-12-01T12:00:00Z",
+      },
+      {
+        targetType: "reviewer",
+        targetId: "deepseek-review",
+        headSha: HEAD_SHA,
+        actor: "owner-user",
+        authorAssociation: "OWNER",
+        reason: "False positive on line 285",
+        commentId: 10,
+        createdAt: "2026-12-01T12:00:00Z",
+      },
+      {
+        targetType: "reviewer",
+        targetId: "sourcery-ai",
+        headSha: HEAD_SHA,
+        actor: "member-user",
+        authorAssociation: "MEMBER",
+        reason: "Quota reset pending",
+        commentId: 11,
+        createdAt: "2026-12-01T12:01:00Z",
+      },
+    ]);
+  });
+
+  it("deduplicates by target keeping the latest timestamp, comment ID, and line order", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 20,
+          createdAt: "2026-12-01T12:05:00Z",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Newer comment`,
+        }),
+        comment({
+          id: 21,
+          createdAt: "2026-12-01T12:04:00Z",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Older timestamp higher id`,
+        }),
+        comment({
+          id: 22,
+          createdAt: "2026-12-01T12:05:00Z",
+          body: [
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Same timestamp line 1`,
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Same timestamp line 2`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers).toHaveLength(1);
+    expect(waivers[0]?.reason).toBe("Same timestamp line 2");
+    expect(waivers[0]?.commentId).toBe(22);
+  });
+
+  it("ignores unauthorized comments, wrong or short SHAs, empty reasons, code fences, and blockquotes", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 1,
+          authorAssociation: "CONTRIBUTOR",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Contributor`,
+        }),
+        comment({
+          id: 2,
+          authorType: "Bot",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Bot type`,
+        }),
+        comment({
+          id: 3,
+          authorLogin: "ci-helper[bot]",
+          body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Bot login`,
+        }),
+        comment({
+          id: 4,
+          body: [
+            `/merge-verdict waive reviewer deepseek-review sha ${OTHER_SHA} --reason Previous commit`,
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA.slice(0, 7)} --reason Short SHA`,
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason   `,
+            `> /merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Quoted`,
+            "```markdown",
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Backtick fenced`,
+            "```",
+            "~~~",
+            `/merge-verdict waive finding f1 sha ${HEAD_SHA} --reason Tilde fenced`,
+            "~~~",
+          ].join("\n"),
+        }),
+        comment({ id: 5, body: null }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers).toEqual([]);
+  });
+
+  it("returns empty when target headSha is not a 40-char hex SHA", () => {
+    expect(parseMaintainerWaivers([comment()], "head-sha")).toEqual([]);
+  });
+});
