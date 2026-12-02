@@ -382,6 +382,66 @@ describe("parseMaintainerWaivers", () => {
     ]);
   });
 
+  it("ignores a waiver command inside a tab-indented fence in a list item", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 78,
+          body: [
+            "- item",
+            "\t```text",
+            `  /merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Example only`,
+            "  ```",
+            `/merge-verdict waive reviewer other-review sha ${HEAD_SHA} --reason Outside tab list fence`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.reason)).toEqual(["Outside tab list fence"]);
+  });
+
+  it("ignores a waiver command inside a tab fence after a deeper list item ends", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 80,
+          body: [
+            "- outer",
+            "   - deep",
+            "\t```text",
+            `  /merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Hidden after tab dedent`,
+            "  ```",
+            `/merge-verdict waive reviewer other-review sha ${HEAD_SHA} --reason After tab dedent fence`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.reason)).toEqual(["After tab dedent fence"]);
+  });
+
+  it("accepts a command after an unindented closer ends a list fence", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 79,
+          body: [
+            "- ```text",
+            "  example",
+            "```",
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason After unindented closer`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.reason)).toEqual(["After unindented closer"]);
+  });
+
   it("does not close a list fence on a tab that sits past the first four columns", () => {
     const waivers = parseMaintainerWaivers(
       [

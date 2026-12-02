@@ -161,18 +161,38 @@ function listContentColumnOf(rawLine: string): number | null {
   return found ? column : null;
 }
 
+/** Expands leading spaces and tabs to CommonMark columns. A tab advances to the next multiple of 4. */
+function splitLeadingColumns(rawLine: string): { columns: number; rest: string } {
+  let columns = 0;
+  let index = 0;
+  while (index < rawLine.length) {
+    const character = rawLine.charAt(index);
+    if (character === " ") {
+      columns += 1;
+    } else if (character === "\t") {
+      columns += 4 - (columns % 4);
+    } else {
+      break;
+    }
+    index += 1;
+  }
+  return { columns, rest: rawLine.slice(index) };
+}
+
 function detectOpeningFence(
   rawLine: string,
   listContentColumn: number,
 ): { char: string; length: number; indent: number } | null {
   const isIndentedCodeLine = rawLine.startsWith("    ") || /^ {0,3}\t/.test(rawLine);
+  const leading = splitLeadingColumns(rawLine);
   let rest = rawLine;
   let consumed = 0;
-  const inListItem = listContentColumn > 0 && rawLine.startsWith(" ".repeat(listContentColumn));
+  const inListItem = listContentColumn > 0 && leading.columns >= listContentColumn;
   if (inListItem) {
-    rest = rawLine.slice(listContentColumn);
+    const pastContent = leading.columns - listContentColumn;
     // Four or more columns past the item content column is an indented code block, not a fence.
-    if (/^(?: {4}|\t)/.test(rest)) return null;
+    if (pastContent >= 4) return null;
+    rest = `${" ".repeat(pastContent)}${leading.rest}`;
     consumed = listContentColumn;
   } else if (isIndentedCodeLine) {
     // A top-level indented code line is not a fence. List items can contain a fence past that column.
@@ -286,7 +306,7 @@ export function parseMaintainerWaivers(
     let activeFenceChar = "";
     let activeFenceLength = 0;
     let activeFenceIndent = 0;
-    // shortcut: columns record marker padding of 1-4 spaces, not tab stops, upgrade if a rendered fence can still carry a live waiver
+    // shortcut: list markers themselves still require spaces, upgrade if a tab-indented marker hides a live waiver inside a rendered fence
     let listColumns: number[] = [];
     let inBlockquote = false;
     const lines = comment.body.split(/\r?\n/);
@@ -322,18 +342,19 @@ export function parseMaintainerWaivers(
       }
 
       const contentColumn = listContentColumnOf(rawLine);
+      const leadingColumns = splitLeadingColumns(rawLine).columns;
       if (contentColumn !== null) {
         while (
           listColumns.length > 0 &&
-          leadingSpaces < (listColumns[listColumns.length - 1] ?? 0)
+          leadingColumns < (listColumns[listColumns.length - 1] ?? 0)
         ) {
           listColumns.pop();
         }
         listColumns.push(contentColumn);
-      } else if (!isTabIndented) {
+      } else {
         while (
           listColumns.length > 0 &&
-          leadingSpaces < (listColumns[listColumns.length - 1] ?? 0)
+          leadingColumns < (listColumns[listColumns.length - 1] ?? 0)
         ) {
           listColumns.pop();
         }
