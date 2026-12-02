@@ -201,6 +201,8 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).toContain("github.event.check_run.app.slug == null");
     expect(evaluateIf).toContain("github.event.check_run.app.slug != 'github-actions'");
     expect(evaluateIf).toContain("github.event.check_run.app.slug != 'GitHub-Actions'");
+    expect(evaluateIf).toContain("github.event.check_run.app.slug != 'merge-verdict'");
+    expect(evaluateIf).toContain("github.event.sender.type != 'Bot'");
     expect(evaluateIf).toContain("github.actor != 'merge-verdict[bot]'");
     expect(evaluateIf).toContain("github.actor != 'merge-verdict'");
     expect(evaluateIf).toContain("github.actor != 'github-actions[bot]'");
@@ -240,6 +242,8 @@ describe("automatic verdict workflow routing", () => {
       'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
     );
     expect(concurrencyGroup).toContain("github.event.check_run.name != 'merge-verdict'");
+    expect(concurrencyGroup).toContain("github.event.check_run.app.slug != 'merge-verdict'");
+    expect(concurrencyGroup).toContain("github.event.sender.type != 'Bot'");
 
     const assertStep = (workflow.jobs?.evaluate?.steps ?? []).find(
       (step) => step.name === "Assert trusted default branch checkout",
@@ -264,6 +268,7 @@ describe("automatic verdict workflow routing", () => {
       inputs?: { pull_request_number?: string | null };
       repository?: string;
       event?: {
+        sender?: { type?: string | null };
         pull_request?: { number?: number | null };
         issue?: { pull_request?: Record<string, unknown> | null; number?: number | null };
         check_run?: {
@@ -293,7 +298,11 @@ describe("automatic verdict workflow routing", () => {
           checkRun.name !== "runner / merge-verdict" &&
           (checkRun.app == null ||
             checkRun.app.slug == null ||
-            (checkRun.app.slug !== "github-actions" && checkRun.app.slug !== "GitHub-Actions")) &&
+            (checkRun.app.slug !== "github-actions" &&
+              checkRun.app.slug !== "GitHub-Actions" &&
+              checkRun.app.slug !== "merge-verdict")) &&
+          (input.event?.sender?.type !== "Bot" ||
+            (checkRun.app != null && checkRun.app.slug != null && checkRun.app.slug !== "")) &&
           checkRun.pull_requests != null &&
           checkRun.pull_requests[0] != null &&
           checkRun.pull_requests[0].number != null &&
@@ -383,6 +392,43 @@ describe("automatic verdict workflow routing", () => {
       evaluateConcurrencyGroup({
         run_id: runId,
         event: {
+          check_run: {
+            name: "Custom Policy Check",
+            app: { slug: "merge-verdict" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+      }),
+    ).toBe(`merge-verdict-${runId}`);
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: {
+          sender: { type: "Bot" },
+          check_run: {
+            name: "custom-ci / test",
+            pull_requests: [{ number: 154 }],
+          },
+        },
+      }),
+    ).toBe(`merge-verdict-${runId}`);
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: {
+          sender: { type: "Bot" },
+          check_run: {
+            name: "codecov/patch",
+            app: { slug: "codecov" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+      }),
+    ).toBe("merge-verdict-154");
+    expect(
+      evaluateConcurrencyGroup({
+        run_id: runId,
+        event: {
           workflow_run: {
             name: "ci",
             head_repository: { full_name: "gordonpn/merge-verdict" },
@@ -411,6 +457,28 @@ describe("automatic verdict workflow routing", () => {
           check_run: {
             name: "ci / test",
             app: { slug: "github-actions" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+        expectedPr: null,
+      },
+      {
+        description: "check_run from merge-verdict app",
+        payload: {
+          check_run: {
+            name: "Custom Policy Check",
+            app: { slug: "merge-verdict" },
+            pull_requests: [{ number: 154 }],
+          },
+        },
+        expectedPr: null,
+      },
+      {
+        description: "check_run from unattributed bot sender",
+        payload: {
+          sender: { login: "unrelated[bot]", type: "Bot" },
+          check_run: {
+            name: "custom-ci / test",
             pull_requests: [{ number: 154 }],
           },
         },

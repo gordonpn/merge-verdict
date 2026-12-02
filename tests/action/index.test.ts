@@ -352,6 +352,26 @@ describe("repository and pull request number extraction", () => {
 
     expect(
       extractPullRequestNumber(undefined, {
+        check_run: {
+          name: "Custom Policy Check",
+          app: { slug: "merge-verdict" },
+          pull_requests: [{ number: 77 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        sender: { login: "unrelated[bot]", type: "Bot" },
+        check_run: {
+          name: "custom-ci / test",
+          pull_requests: [{ number: 77 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
         repository: { full_name: "gordonpn/merge-verdict" },
         workflow_run: {
           name: "ci",

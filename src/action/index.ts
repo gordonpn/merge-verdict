@@ -461,6 +461,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   }
 
   if (eventName === "issue_comment" || eventName === "pull_request_review_comment") {
+    // Fork PR issue_comment refreshes are intentional: GitHubCollector reads fork head.sha via API while loading policy from base.sha.
     if (eventName === "pull_request_review_comment") {
       const forkSkip = skipForkReviewEvent(eventName, payload);
       if (forkSkip !== null) {
@@ -649,10 +650,13 @@ export function extractPullRequestNumber(
       const checkName =
         typeof runRecord?.name === "string" ? runRecord.name.trim().toLowerCase() : "";
       const appSlug = getNestedString(runRecord, "app", "slug").toLowerCase();
+      const senderType = getNestedString(payload, "sender", "type").toLowerCase();
       if (
         checkName === "merge-verdict" ||
         checkName === "runner / merge-verdict" ||
-        appSlug === "github-actions"
+        appSlug === "github-actions" ||
+        appSlug === "merge-verdict" ||
+        (senderType === "bot" && appSlug.length === 0)
       ) {
         continue;
       }
