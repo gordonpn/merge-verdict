@@ -253,4 +253,45 @@ describe("parseMaintainerWaivers", () => {
   it("returns empty when target headSha is not a 40-char hex SHA", () => {
     expect(parseMaintainerWaivers([comment()], "head-sha")).toEqual([]);
   });
+
+  it("rejects incomplete commands, non-commands, and schema-invalid comments", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 60,
+          body: [
+            "/merge-verdict",
+            "/merge-verdict waive",
+            "/merge-verdict nope reviewer deepseek-review",
+            `/merge-verdict waive reviewer`,
+            `/merge-verdict waive reviewer deepseek-review commit ${HEAD_SHA} --reason Wrong keyword`,
+            `/merge-verdict waive reviewer deepseek-review sha`,
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --because Not a reason flag`,
+            "`not-a-fence",
+            "~~",
+            "```js`not-a-fence",
+            `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Info string backtick does not open a fence`,
+          ].join("\n"),
+        }),
+        comment({
+          id: 0,
+          body: `/merge-verdict waive reviewer schema-id sha ${HEAD_SHA} --reason Non-positive comment id`,
+        }),
+        comment({
+          id: 61,
+          createdAt: "",
+          body: `/merge-verdict waive reviewer schema-time sha ${HEAD_SHA} --reason Empty timestamp`,
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers).toEqual([
+      expect.objectContaining({
+        targetId: "deepseek-review",
+        reason: "Info string backtick does not open a fence",
+        commentId: 60,
+      }),
+    ]);
+  });
 });

@@ -785,6 +785,70 @@ describe("rate-limit timeout exemptions", () => {
     expect(staleWaiver.appliedWaivers).toEqual([]);
   });
 
+  it("sorts applied waivers by target type and then target id", () => {
+    const sha = "d".repeat(40);
+    const value = input();
+    value.snapshot.headSha = sha;
+    check(value).commitSha = sha;
+    reviewer(value).status = "STALE";
+    reviewer(value).evaluatedCommitSha = sha;
+    value.finalSnapshot.headSha = sha;
+    reviewer(value).findings = [
+      {
+        id: "f-b",
+        reviewerId: "reviewer",
+        title: "B",
+        description: "B",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+      {
+        id: "f-a",
+        reviewerId: "reviewer",
+        title: "A",
+        description: "A",
+        severity: "HIGH",
+        isBlocking: true,
+        isResolved: false,
+      },
+    ];
+    const reviewerWaiver: MaintainerWaiver = {
+      targetType: "reviewer",
+      targetId: "reviewer",
+      headSha: sha,
+      actor: "gordonpn",
+      authorAssociation: "OWNER",
+      reason: "Reviewer unavailable",
+      commentId: 1,
+      createdAt: "2026-12-01T12:00:00Z",
+    };
+    const findingA: MaintainerWaiver = {
+      ...reviewerWaiver,
+      targetType: "finding",
+      targetId: "f-a",
+      commentId: 2,
+      reason: "Finding A",
+    };
+    const findingB: MaintainerWaiver = {
+      ...reviewerWaiver,
+      targetType: "finding",
+      targetId: "f-b",
+      commentId: 3,
+      reason: "Finding B",
+    };
+
+    const result = evaluatePolicy({
+      ...value,
+      waivers: [reviewerWaiver, findingB, findingA],
+    });
+
+    expect(result.verdict).toBe("PASS");
+    expect(
+      result.appliedWaivers.map((waiver) => `${waiver.targetType}:${waiver.targetId}`),
+    ).toEqual(["finding:f-a", "finding:f-b", "reviewer:reviewer"]);
+  });
+
   it("scopes finding waivers strictly to the named non-thread finding without clearing reviewer decisions or open threads", () => {
     const sha = "c".repeat(40);
     const value = input();

@@ -265,10 +265,38 @@ describe("formatChecksReport", () => {
           commentId: 501,
           createdAt: evaluatedAt,
         },
+        {
+          targetType: "finding",
+          targetId: "b-finding",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "MEMBER",
+          reason: "Second finding",
+          commentId: 503,
+          createdAt: evaluatedAt,
+        },
+        {
+          targetType: "finding",
+          targetId: "a-finding",
+          headSha: "a".repeat(40),
+          actor: "gordonpn",
+          authorAssociation: "MEMBER",
+          reason: "First finding",
+          commentId: 502,
+          createdAt: evaluatedAt,
+        },
       ],
     });
-    expect(report.output.summary).toContain("1 applied waivers");
+    expect(report.output.summary).toContain("3 applied waivers");
     expect(report.output.text).toContain("## Applied waivers");
+    const waiverSection = report.output.text.slice(
+      report.output.text.indexOf("## Applied waivers"),
+    );
+    expect(waiverSection.indexOf("a-finding")).toBeGreaterThan(-1);
+    expect(waiverSection.indexOf("a-finding")).toBeLessThan(waiverSection.indexOf("b-finding"));
+    expect(waiverSection.indexOf("b-finding")).toBeLessThan(
+      waiverSection.indexOf("deepseek-review"),
+    );
     expect(report.output.text).toContain("deepseek-review");
     expect(report.output.text).toContain("gordonpn");
     expect(report.output.text).toContain("OWNER");

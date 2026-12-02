@@ -206,12 +206,9 @@ export function parseMaintainerWaivers(
   >();
 
   for (const comment of comments) {
-    if (!comment.body || !isAuthorizedWaiverActor(comment)) {
-      continue;
-    }
     const association = normalizeAssociation(comment.authorAssociation);
     const actor = comment.authorLogin?.trim() ?? "";
-    if (!association || actor.length === 0) {
+    if (!comment.body || !isAuthorizedWaiverActor(comment) || !association || actor.length === 0) {
       continue;
     }
 
