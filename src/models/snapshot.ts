@@ -117,6 +117,7 @@ export function computeStateFingerprint(input: StateFingerprintInput): string {
       verdict: rev.verdict,
       checkRunConclusion: rev.checkRunConclusion,
       ...(rev.rateLimitedAt !== undefined ? { rateLimitedAt: rev.rateLimitedAt } : {}),
+      ...(rev.rateLimitWindow !== undefined ? { rateLimitWindow: rev.rateLimitWindow } : {}),
       findings: sortedFindings,
     };
   });

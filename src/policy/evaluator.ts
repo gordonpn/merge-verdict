@@ -67,12 +67,26 @@ function isRateLimitExempt(
   if (!Number.isFinite(config.rateLimitTimeoutMinutes) || config.rateLimitTimeoutMinutes <= 0) {
     return false;
   }
+  let effectiveTimeoutMinutes = config.rateLimitTimeoutMinutes;
+  if (
+    reviewer.rateLimitWindow === "long_window" &&
+    config.longWindowRateLimitTimeoutMinutes !== undefined
+  ) {
+    if (
+      !Number.isFinite(config.longWindowRateLimitTimeoutMinutes) ||
+      config.longWindowRateLimitTimeoutMinutes < 0 ||
+      config.longWindowRateLimitTimeoutMinutes > config.rateLimitTimeoutMinutes
+    ) {
+      return false;
+    }
+    effectiveTimeoutMinutes = config.longWindowRateLimitTimeoutMinutes;
+  }
   const capturedAtMs = Date.parse(snapshot.capturedAt);
   const rateLimitedAtMs = Date.parse(reviewer.rateLimitedAt);
   if (!Number.isFinite(capturedAtMs) || !Number.isFinite(rateLimitedAtMs)) {
     return false;
   }
-  return capturedAtMs - rateLimitedAtMs >= config.rateLimitTimeoutMinutes * 60_000;
+  return capturedAtMs - rateLimitedAtMs >= effectiveTimeoutMinutes * 60_000;
 }
 
 /**

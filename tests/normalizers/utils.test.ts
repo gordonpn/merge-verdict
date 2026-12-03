@@ -1,6 +1,50 @@
 import { describe, expect, it } from "vitest";
 import type { GitHubCheckRun } from "../../src/collector/github-collector.js";
-import { parseIsoTimestamp, rateLimitCheckTimestamp } from "../../src/normalizers/utils.js";
+import {
+  classifyRateLimitWindow,
+  parseIsoTimestamp,
+  rateLimitCheckTimestamp,
+} from "../../src/normalizers/utils.js";
+
+describe("rate-limit window classification", () => {
+  it.each([
+    ["Usage limit reached; retry in 5 minutes", "burst"],
+    [
+      "Review limit reached. Please retry in 5 minutes. This has failed for the last 3 days.",
+      "burst",
+    ],
+    ["Review budget exhausted; retry in 30 seconds", "burst"],
+    ["Codex usage limits reached; retry in 5 minutes", "burst"],
+    ["Usage limit reached", "burst"],
+    ["Review budget exhausted", "burst"],
+    ["Codex usage limits reached", "long_window"],
+    ["Review budget exhausted for the last 7 days", "long_window"],
+    ["Rate limited; retry in 119 minutes", "burst"],
+    ["Rate limited; retry in 120 minutes", "long_window"],
+    ["Rate limited; retry in 7200 seconds", "long_window"],
+    ["Rate limited; retry in 1 hour", "burst"],
+    ["Rate limited; retry in 2 hours", "long_window"],
+    ["Review limit reached; retry in 1.5 hours. Wait for the free limit to reset", "burst"],
+    ["Review limit reached; retry in 2.5 hours", "long_window"],
+    ["Insufficient remaining quota", "long_window"],
+    ["Daily review quota exhausted", "long_window"],
+    ["Wait for the free limit to reset", "long_window"],
+    ["Rate limited; retry in 2 days", "long_window"],
+    ["Wait 10 minutes before retrying. Wait for the free limit to reset.", "burst"],
+    ["Retry in about 1.5 hours. Wait for the free limit to reset.", "burst"],
+    ["Resets in about 2.5 hours", "long_window"],
+    ["Wait 2.5 hours", "long_window"],
+    ["Resets in 1.5 days", "long_window"],
+    ["Review again in 2.5 hours", "long_window"],
+    ["Retry in 0.0625 days. Wait for the free limit to reset.", "burst"],
+    ["Retry in 0.1 days", "long_window"],
+    ["Retry in 0.01 weeks", "burst"],
+    ["Retry in 0.02 weeks", "long_window"],
+    ["Wait 1 month", "long_window"],
+  ] as const)("classifies %s as %s", (text, window) => {
+    expect(classifyRateLimitWindow(text)).toBe(window);
+  });
+});
 
 function makeCheckRun(overrides: Partial<GitHubCheckRun> = {}): GitHubCheckRun {
   return {

@@ -332,6 +332,19 @@ When an automated reviewer hits a rate limit or emits a persistent false positiv
 - **Strict Head-SHA Pinning**: A waiver applies only when its 40-character SHA matches `pull_request.head.sha`. Any new commit automatically invalidates prior waivers.
 - **Scoped Override & Audit Trail**: `waive reviewer` applies to non-`FAILED` reviewer completion/freshness (Conditions 2 and 5), normalized `CHANGES_REQUESTED` verdicts from that reviewer (Condition 4), and non-thread findings from that reviewer (Condition 3). `waive finding` waives only the named non-thread finding ID, requiring `<reviewer-id>/<finding-id>` whenever multiple unresolved findings share the same finding ID. A target that contains `/` is only that qualified form: it does not also match a different reviewer's finding whose entire ID is the same string. Waivers never bypass required CI checks (Condition 1), native blocking review counts, open GitHub review threads, snapshot drift (`STALE`), execution errors (`ERROR` including `FAILED` reviewers), or custom repository rules (Condition 8). Waived non-thread findings are omitted from the `## Unresolved findings` table and recorded in the `## Applied waivers` audit table and summary of the `merge-verdict` check run.
 
+### 10.2. Long-Window Rate Limits
+
+Repositories encountering multi-hour or multi-day external reviewer quota lockouts can configure shorter exemptions for long-window rate limits:
+
+```yaml
+allow_advisory_exemptions: true
+rate_limit_timeout_minutes: 30
+long_window_rate_limit_timeout_minutes: 0
+```
+
+- **Rate-Limit Windows (`burst` vs `long_window`)**: Reviewer normalizers tag head-matched rate-limit evidence with `rateLimitWindow`: short cooldowns use `"burst"` (governed by `rate_limit_timeout_minutes`), while multi-hour, daily/weekly budget, or insufficient-quota notices use `"long_window"`. When `allow_advisory_exemptions: true` and `long_window_rate_limit_timeout_minutes` (`0 <= long_window_rate_limit_timeout_minutes <= rate_limit_timeout_minutes`) is set, `"long_window"` reviewers use the shorter timeout (or `0` for immediate exemption on current head evidence without unresolved blocking findings or `CHANGES_REQUESTED`).
+- **Diagnostic Provenance**: Classification is a heuristic over trusted reviewer diagnostics. Generic usage-limit or review-budget wording alone defaults to `burst`; an explicit retry under two hours takes precedence over quota wording. CodeRabbit and Sourcery prefer eligible comments at or after the check completion and pair their text with their own update/creation timestamp. A valid current-head rate-limit check is still required before such a comment can start an exemption timer. Codex persistent state comments use their update timestamp, falling back to creation only when no update exists. Invalid or unbound timestamps never start an exemption timer.
+
 ## 11. Policy Truth Table / Decision Matrix
 
 The following decision matrix defines the final verdict based on system inputs. A reviewer record with status `STALE` because it targets an older SHA yields overall `PENDING` while fresh review is required (case 7). Overall `STALE` instead identifies an evaluation whose snapshot changed during execution (case 8). These states must have separate tests.

@@ -445,6 +445,7 @@ describe("normalizeCopilotReviewer", () => {
     expect(result.isFresh).toBe(true);
     expect(result.evaluatedCommitSha).toBe(headSha);
     expect(result.rateLimitedAt).toBe("2026-11-16T02:58:38Z");
+    expect(result.rateLimitWindow).toBe("long_window");
     expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
   });
 

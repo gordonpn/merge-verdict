@@ -1,13 +1,19 @@
 import { z } from "zod";
 import type { NormalizedFinding } from "../models/finding.js";
 import type {
+  RateLimitWindow,
   ReviewerExecutionRecord,
   ReviewerStatus,
   ReviewerVerdict,
 } from "../models/reviewer.js";
 import type { Severity } from "../models/severity.js";
 import type { NormalizerInput, ReviewerNormalizer } from "./types.js";
-import { resolveThreadLineRange, stripMarkdownPunctuation } from "./utils.js";
+import {
+  classifyRateLimitWindow,
+  parseIsoTimestamp,
+  resolveThreadLineRange,
+  stripMarkdownPunctuation,
+} from "./utils.js";
 
 const CODEX_LOGINS = new Set(["chatgpt-codex-connector", "chatgpt-codex-connector[bot]"]);
 
@@ -26,6 +32,8 @@ type CodexReviewStateJson = z.infer<typeof CodexReviewStateSchema>;
 interface ParsedCodexState {
   readonly state: CodexReviewStateJson;
   readonly rateLimited: boolean;
+  readonly rateLimitedAt?: string;
+  readonly rateLimitWindow?: RateLimitWindow;
 }
 
 function isCodexAuthor(login: string | null): boolean {
@@ -150,12 +158,12 @@ function stripExcludedHtmlElements(text: string): string {
   return output;
 }
 
-function hasCodexQuotaDiagnostic(body: string): boolean {
+function extractCodexQuotaDiagnostic(body: string): string | undefined {
   const prose = stripExcludedHtmlElements(stripMarkdownFencesAndHtmlComments(body));
   return prose
     .split(/\n[ \t]*\n/)
     .map((paragraph) => paragraph.replace(/^(?:[ \t\r]*\n)+/, ""))
-    .some((paragraph) =>
+    .find((paragraph) =>
       /^ {0,3}You have reached your Codex usage limits? for code reviews?\b/i.test(paragraph),
     );
 }
@@ -188,12 +196,18 @@ function parseCodexState(input: NormalizerInput): ParsedCodexState | null {
     const jsonStr = body.slice(openBrace, commentClose).trim();
     try {
       const parsed = CodexReviewStateSchema.safeParse(JSON.parse(jsonStr));
-      return parsed.success
-        ? {
-            state: parsed.data,
-            rateLimited: hasCodexQuotaDiagnostic(body),
-          }
-        : null;
+      if (!parsed.success) {
+        return null;
+      }
+      const quotaText = extractCodexQuotaDiagnostic(body);
+      const timestamp = c && "submittedAt" in c ? c.submittedAt : (c?.updatedAt ?? c?.createdAt);
+      const rateLimitedAt = parseIsoTimestamp(timestamp);
+      return {
+        state: parsed.data,
+        rateLimited: quotaText !== undefined,
+        ...(quotaText !== undefined ? { rateLimitWindow: classifyRateLimitWindow(quotaText) } : {}),
+        ...(quotaText !== undefined && rateLimitedAt ? { rateLimitedAt } : {}),
+      };
     } catch {
       return null;
     }
@@ -325,6 +339,9 @@ export function normalizeCodexReviewer(input: NormalizerInput): ReviewerExecutio
     }
   }
 
+  const rateLimitedAt = status === "RATE_LIMITED" ? parsedState?.rateLimitedAt : undefined;
+  const rateLimitWindow = status === "RATE_LIMITED" ? parsedState?.rateLimitWindow : undefined;
+
   return {
     reviewerId: "chatgpt-codex-connector",
     reviewerName: "Codex Reviewer",
@@ -332,6 +349,8 @@ export function normalizeCodexReviewer(input: NormalizerInput): ReviewerExecutio
     evaluatedCommitSha,
     isFresh,
     verdict,
+    ...(rateLimitedAt ? { rateLimitedAt } : {}),
+    ...(rateLimitWindow ? { rateLimitWindow } : {}),
     findings,
     checkRunConclusion: null,
   };

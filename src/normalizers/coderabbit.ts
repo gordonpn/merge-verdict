@@ -8,6 +8,8 @@ import type {
 import type { Severity } from "../models/severity.js";
 import type { NormalizerInput, ReviewerNormalizer } from "./types.js";
 import {
+  classifyRateLimitWindow,
+  parseIsoTimestamp,
   rateLimitCheckTimestamp,
   resolveThreadLineRange,
   stripMarkdownPunctuation,
@@ -48,11 +50,11 @@ function isSubstantiveFreshReview(review: GitHubReviewSubmission, headSha: strin
   return !trimmedBody.includes(CODERABBIT_REPLY_MARKER);
 }
 
-function isRateLimited(
+function findRateLimitEvidence(
   checkRun: GitHubCheckRun | undefined,
   reviews: readonly GitHubReviewSubmission[],
   input: NormalizerInput,
-): boolean {
+): { readonly text: string; readonly timestamp: string | undefined } | null {
   const hasFreshSuccessCheck =
     checkRun?.status === "completed" &&
     checkRun.conclusion === "success" &&
@@ -62,19 +64,21 @@ function isRateLimited(
   );
 
   if (hasFreshSuccessCheck || hasFreshSubstantiveReview) {
-    return false;
+    return null;
   }
 
+  let checkText: string | undefined;
   if (checkRun?.conclusion === "neutral") {
     const textToCheck = `${checkRun.output.title ?? ""} ${checkRun.output.summary ?? ""} ${
       checkRun.output.text ?? ""
     }`;
     if (RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(textToCheck))) {
-      return true;
+      checkText = textToCheck;
     }
   }
 
   const checkCompletedAt = checkRun?.completedAt ? Date.parse(checkRun.completedAt) : Number.NaN;
+  const anchorTimestamp = rateLimitCheckTimestamp(checkRun, input.headSha, RATE_LIMIT_PATTERNS);
   const comments = (input.conversationComments ?? []).filter((c) =>
     isCodeRabbitAuthor(c.authorLogin),
   );
@@ -83,21 +87,30 @@ function isRateLimited(
     if (!comment?.body) {
       continue;
     }
-    if (!Number.isNaN(checkCompletedAt) && comment.updatedAt) {
-      const commentUpdatedAt = Date.parse(comment.updatedAt);
+    const timestamp = comment.updatedAt ?? comment.createdAt;
+    if (!Number.isNaN(checkCompletedAt) && timestamp) {
+      const commentUpdatedAt = Date.parse(timestamp);
       if (!Number.isNaN(commentUpdatedAt) && commentUpdatedAt < checkCompletedAt) {
         continue;
       }
     }
     if (
-      comment.body?.includes(RATE_LIMIT_COMMENT_MARKER) ||
+      comment.body.includes(RATE_LIMIT_COMMENT_MARKER) ||
       RATE_LIMIT_PATTERNS.some((pattern) => pattern.test(comment.body ?? ""))
     ) {
-      return true;
+      return {
+        text: comment.body,
+        timestamp: anchorTimestamp !== undefined ? parseIsoTimestamp(timestamp) : undefined,
+      };
     }
   }
 
-  return false;
+  return checkText === undefined
+    ? null
+    : {
+        text: checkText,
+        timestamp: anchorTimestamp,
+      };
 }
 
 function parseSeverity(body: string): Severity {
@@ -241,8 +254,10 @@ export function normalizeCodeRabbitReviewer(input: NormalizerInput): ReviewerExe
 
   const isFresh = evaluatedCommitSha === headSha;
 
-  if (isRateLimited(checkRun, reviews, input)) {
-    const rateLimitedAt = rateLimitCheckTimestamp(checkRun, headSha, RATE_LIMIT_PATTERNS);
+  const rateLimitEvidence = findRateLimitEvidence(checkRun, reviews, input);
+  if (rateLimitEvidence !== null) {
+    const rateLimitedAt = rateLimitEvidence.timestamp;
+    const rateLimitWindow = classifyRateLimitWindow(rateLimitEvidence.text);
     return {
       reviewerId: "coderabbitai",
       reviewerName: "CodeRabbit",
@@ -252,6 +267,7 @@ export function normalizeCodeRabbitReviewer(input: NormalizerInput): ReviewerExe
       verdict: "NONE",
       summary: "CodeRabbit review limit reached.",
       ...(rateLimitedAt ? { rateLimitedAt } : {}),
+      rateLimitWindow,
       findings: [],
       checkRunConclusion: checkRun?.conclusion ?? "neutral",
     };

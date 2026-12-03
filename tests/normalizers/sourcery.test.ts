@@ -1123,6 +1123,7 @@ describe("normalizeSourceryReviewer", () => {
     expect(skippedQuota.verdict).toBe("NONE");
     expect(skippedQuota.isFresh).toBe(true);
     expect(skippedQuota.rateLimitedAt).toBe("2026-11-16T02:58:40Z");
+    expect(skippedQuota.rateLimitWindow).toBe("long_window");
     expect(skippedQuota.checkRunConclusion).toBe("skipped");
 
     const neutralQuota = normalizeSourceryReviewer({
@@ -1146,7 +1147,7 @@ describe("normalizeSourceryReviewer", () => {
         {
           id: 9001,
           authorLogin: "sourcery-ai",
-          body: budgetSummary,
+          body: "Rate limit hit. Wait 10 minutes before retrying.",
           bodyDigest: "quota-digest",
           createdAt: "2026-11-16T02:58:35Z",
           updatedAt: null,
@@ -1157,6 +1158,7 @@ describe("normalizeSourceryReviewer", () => {
     expect(neutralQuota.status).toBe("RATE_LIMITED");
     expect(neutralQuota.verdict).toBe("NONE");
     expect(neutralQuota.rateLimitedAt).toBeUndefined();
+    expect(neutralQuota.rateLimitWindow).toBe("burst");
     expect(ReviewerExecutionRecordSchema.safeParse(neutralQuota).success).toBe(true);
   });
 

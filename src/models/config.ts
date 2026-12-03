@@ -229,30 +229,44 @@ const PermittedCheckConclusionsSchema = z.unknown().transform((input, context) =
 /**
  * Internal object schema defining the canonical shape of repository configuration.
  */
-const CanonicalMergeVerdictConfigSchema = z.strictObject({
-  requiredReviewers: StringListSchema,
-  requiredChecks: StringListSchema,
-  blockingSeverityThreshold: z.enum(["HIGH", "MEDIUM", "LOW"]).optional(),
-  permittedCheckConclusions: PermittedCheckConclusionsSchema.optional(),
-  allowAdvisoryExemptions: z.boolean().default(false),
-  rateLimitTimeoutMinutes: z.number().int().positive().default(30),
-  semanticVerification: SemanticVerificationConfigSchema.default({
-    enabled: false,
-    maxTokensPerRun: 4000,
-  }),
-  verification: VerificationRulesConfigSchema.default({
-    requireCurrentHeadSha: true,
-    requireResolvedThreads: true,
-    requireSuccessfulCi: true,
-    requireCodeEvidence: true,
-  }),
-  approval: ApprovalConfigSchema.default({
-    requiredCheck: "merge-verdict",
-    providers: ["none"],
-    requireVerifiedCommit: true,
-    risk: {},
-  }),
-});
+const CanonicalMergeVerdictConfigSchema = z
+  .strictObject({
+    requiredReviewers: StringListSchema,
+    requiredChecks: StringListSchema,
+    blockingSeverityThreshold: z.enum(["HIGH", "MEDIUM", "LOW"]).optional(),
+    permittedCheckConclusions: PermittedCheckConclusionsSchema.optional(),
+    allowAdvisoryExemptions: z.boolean().default(false),
+    rateLimitTimeoutMinutes: z.number().int().positive().default(30),
+    longWindowRateLimitTimeoutMinutes: z.number().int().nonnegative().optional(),
+    semanticVerification: SemanticVerificationConfigSchema.default({
+      enabled: false,
+      maxTokensPerRun: 4000,
+    }),
+    verification: VerificationRulesConfigSchema.default({
+      requireCurrentHeadSha: true,
+      requireResolvedThreads: true,
+      requireSuccessfulCi: true,
+      requireCodeEvidence: true,
+    }),
+    approval: ApprovalConfigSchema.default({
+      requiredCheck: "merge-verdict",
+      providers: ["none"],
+      requireVerifiedCommit: true,
+      risk: {},
+    }),
+  })
+  .superRefine((config, context) => {
+    if (
+      config.longWindowRateLimitTimeoutMinutes !== undefined &&
+      config.longWindowRateLimitTimeoutMinutes > config.rateLimitTimeoutMinutes
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["longWindowRateLimitTimeoutMinutes"],
+        message: "longWindowRateLimitTimeoutMinutes cannot exceed rateLimitTimeoutMinutes.",
+      });
+    }
+  });
 
 /**
  * Zod schema validating repository verification policy configuration (.github/merge-verdict.yml).
