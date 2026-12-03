@@ -417,8 +417,19 @@ function nextFenceState(
 }
 
 function bulletFenceEnded(line: string, fence: FenceState): boolean {
+  if (
+    fence.ownerIndent === null ||
+    line.trim().length === 0 ||
+    measureIndent(line) > fence.ownerIndent
+  ) {
+    return false;
+  }
+  const trimmed = line.trim();
+  // Dedented code inside an unclosed fence stays in the fence. A sibling bullet or heading leaves the item.
   return (
-    fence.ownerIndent !== null && line.trim().length > 0 && measureIndent(line) <= fence.ownerIndent
+    parseBulletLine(line) !== null ||
+    NUMBERED_FINDING_HEADING.test(trimmed) ||
+    /^ {0,3}#{2,3}\s/.test(line)
   );
 }
 

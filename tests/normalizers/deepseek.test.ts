@@ -2012,6 +2012,8 @@ None.`,
       "- LOW: Context",
       "    ```text",
       "    Evidence without a closing marker.",
+      "flush-left code stays inside the fence",
+      "  ## Still inside the open fence",
       "- HIGH: Real finding",
       "",
       "## Unverified Assumptions",
@@ -2033,7 +2035,13 @@ None.`,
       ["HIGH: Real finding", "HIGH", true],
     ]);
     expect(result.findings[0]?.description).toContain("Evidence without a closing marker.");
+    expect(result.findings[0]?.description).toContain("flush-left code stays inside the fence");
+    expect(result.findings[0]?.description).toContain("Still inside the open fence");
+    expect(result.findings[0]?.description).not.toContain("Real finding");
     expect(result.findings[1]?.description).toBe("HIGH: Real finding");
+    expect(result.findings.map((finding) => finding.description).join("\n")).not.toContain(
+      "This assumption stays outside",
+    );
   });
 
   it("keeps an indented heading attached to the owning bullet", () => {
