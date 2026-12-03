@@ -290,11 +290,30 @@ function extractVerdict(body: string): VerdictExtraction {
 interface FenceState {
   char: "`" | "~";
   length: number;
+  indented: boolean;
 }
 
-function nextFenceState(line: string, current: FenceState | null): FenceState | null {
+function measureIndent(line: string): number {
+  let indent = 0;
+  for (const ch of line) {
+    if (ch === " ") {
+      indent += 1;
+    } else if (ch === "\t") {
+      indent += 4 - (indent % 4);
+    } else {
+      break;
+    }
+  }
+  return indent;
+}
+
+function nextFenceState(
+  line: string,
+  current: FenceState | null,
+  allowIndented = false,
+): FenceState | null {
   if (current) {
-    const closeMatch = FENCE_CLOSING.exec(line);
+    const closeMatch = FENCE_CLOSING.exec(current.indented ? line.trimStart() : line);
     const marker = closeMatch?.[1];
     if (marker && marker[0] === current.char && marker.length >= current.length) {
       return null;
@@ -302,7 +321,7 @@ function nextFenceState(line: string, current: FenceState | null): FenceState | 
     return current;
   }
 
-  const openMatch = FENCE_OPENING.exec(line);
+  const openMatch = FENCE_OPENING.exec(allowIndented ? line.trimStart() : line);
   const marker = openMatch?.[1];
   if (!marker) {
     return null;
@@ -313,7 +332,7 @@ function nextFenceState(line: string, current: FenceState | null): FenceState | 
   if (char === "`" && info.includes("`")) {
     return null;
   }
-  return { char, length: marker.length };
+  return { char, length: marker.length, indented: allowIndented };
 }
 
 function trimBlankLines(lines: readonly string[]): string[] {
@@ -328,6 +347,24 @@ function trimBlankLines(lines: readonly string[]): string[] {
   return lines.slice(start, end);
 }
 
+interface ParsedBullet {
+  indent: number;
+  text: string;
+}
+
+function parseBulletLine(line: string): ParsedBullet | null {
+  const trimmed = line.trim();
+  const indent = measureIndent(line);
+  if (trimmed.startsWith("* ") || trimmed.startsWith("- ") || trimmed.startsWith("• ")) {
+    return { indent, text: trimmed.slice(2).trim() };
+  }
+  const dotIndex = trimmed.indexOf(". ");
+  if (dotIndex > 0 && dotIndex <= 3 && /^\d+$/.test(trimmed.slice(0, dotIndex))) {
+    return { indent, text: trimmed.slice(dotIndex + 2).trim() };
+  }
+  return null;
+}
+
 function extractMaterialFindingsSection(body: string): string | null {
   const heading = /^ {0,3}#{2,3}[ \t]+Material Findings\b/im.exec(body);
   if (!heading) {
@@ -338,6 +375,7 @@ function extractMaterialFindingsSection(body: string): string | null {
   const sectionLines: string[] = [];
   let isFirstLine = true;
   let fence: FenceState | null = null;
+  let activeBulletIndent: number | null = null;
   for (const rawLine of lines) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     const trimmed = line.trim();
@@ -348,25 +386,42 @@ function extractMaterialFindingsSection(body: string): string | null {
       }
       continue;
     }
-    if (!fence && /^#{2,3}\s/.test(trimmed) && !NUMBERED_FINDING_HEADING.test(trimmed)) {
+    if (fence) {
+      fence = nextFenceState(line, fence);
+      sectionLines.push(line);
+      continue;
+    }
+    if (/^ {0,3}#{2,3}\s/.test(line) && !NUMBERED_FINDING_HEADING.test(trimmed)) {
       break;
     }
-    fence = nextFenceState(line, fence);
+    if (trimmed.length === 0) {
+      sectionLines.push(line);
+      continue;
+    }
+    if (NUMBERED_FINDING_HEADING.test(trimmed) || HORIZONTAL_RULE.test(line)) {
+      activeBulletIndent = null;
+      sectionLines.push(line);
+      continue;
+    }
+    const indent = measureIndent(line);
+    const allowIndentedFence = activeBulletIndent !== null && indent > activeBulletIndent;
+    const nextFence = nextFenceState(line, null, allowIndentedFence);
+    if (nextFence) {
+      fence = nextFence;
+      sectionLines.push(line);
+      continue;
+    }
+    const bullet = parseBulletLine(line);
+    if (bullet) {
+      if (activeBulletIndent === null || bullet.indent <= activeBulletIndent) {
+        activeBulletIndent = bullet.indent;
+      }
+    } else if (activeBulletIndent !== null && indent <= activeBulletIndent) {
+      activeBulletIndent = null;
+    }
     sectionLines.push(line);
   }
   return trimBlankLines(sectionLines).join("\n");
-}
-
-function parseBulletLine(line: string): string | null {
-  const trimmed = line.trim();
-  if (trimmed.startsWith("* ") || trimmed.startsWith("- ") || trimmed.startsWith("• ")) {
-    return trimmed.slice(2).trim();
-  }
-  const dotIndex = trimmed.indexOf(". ");
-  if (dotIndex > 0 && dotIndex <= 3 && /^\d+$/.test(trimmed.slice(0, dotIndex))) {
-    return trimmed.slice(dotIndex + 2).trim();
-  }
-  return null;
 }
 
 function extractExplicitSeverity(findingText: string): Severity | null {
@@ -398,43 +453,68 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
 
   const lines = sectionText.split("\n");
   const entries: [string, ...string[]][] = [];
-  let subsection: [string, ...string[]] | undefined;
+  let activeEntry:
+    | { kind: "subsection" | "bullet"; indent: number; lines: [string, ...string[]] }
+    | undefined;
   let fence: FenceState | null = null;
   for (const line of lines) {
     const trimmed = line.trim();
     if (fence) {
       fence = nextFenceState(line, fence);
-      if (subsection) {
-        subsection.push(line);
+      if (activeEntry) {
+        activeEntry.lines.push(line);
       }
+      continue;
+    }
+    if (trimmed.length === 0) {
       continue;
     }
 
     const heading = trimmed.match(NUMBERED_FINDING_HEADING)?.[1]?.trim();
     if (heading) {
-      subsection = [heading];
-      entries.push(subsection);
+      const entryLines: [string, ...string[]] = [heading];
+      entries.push(entryLines);
+      activeEntry = { kind: "subsection", indent: 0, lines: entryLines };
       continue;
     }
     if (HORIZONTAL_RULE.test(line)) {
+      if (activeEntry?.kind === "bullet") {
+        activeEntry = undefined;
+      }
       continue;
     }
-    const nextFence = nextFenceState(line, null);
+    const indent = measureIndent(line);
+    const allowIndentedFence = activeEntry?.kind === "bullet" && indent > activeEntry.indent;
+    const nextFence = nextFenceState(line, null, allowIndentedFence);
     if (nextFence) {
       fence = nextFence;
-      if (subsection) {
-        subsection.push(line);
+      if (activeEntry) {
+        activeEntry.lines.push(line);
       }
       continue;
     }
-    if (subsection) {
-      if (trimmed.length > 0) {
-        subsection.push(line);
-      }
+    if (activeEntry?.kind === "subsection") {
+      activeEntry.lines.push(line);
       continue;
     }
     const bullet = parseBulletLine(line);
-    if (bullet) entries.push([bullet]);
+    if (bullet) {
+      if (activeEntry?.kind === "bullet" && bullet.indent > activeEntry.indent) {
+        activeEntry.lines.push(line);
+      } else {
+        const entryLines: [string, ...string[]] = [bullet.text];
+        entries.push(entryLines);
+        activeEntry = { kind: "bullet", indent: bullet.indent, lines: entryLines };
+      }
+      continue;
+    }
+    if (activeEntry?.kind === "bullet") {
+      if (indent > activeEntry.indent) {
+        activeEntry.lines.push(line);
+      } else {
+        activeEntry = undefined;
+      }
+    }
   }
   const findings: NormalizedFinding[] = [];
   const defaultSeverity = defaultSeverityForVerdict(rawVerdict);
