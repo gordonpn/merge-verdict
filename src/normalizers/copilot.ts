@@ -1,13 +1,19 @@
 import type { GitHubReviewSubmission } from "../collector/github-collector.js";
 import type { NormalizedFinding } from "../models/finding.js";
 import type {
+  RateLimitWindow,
   ReviewerExecutionRecord,
   ReviewerStatus,
   ReviewerVerdict,
 } from "../models/reviewer.js";
 import type { Severity } from "../models/severity.js";
 import type { NormalizerInput, ReviewerNormalizer } from "./types.js";
-import { parseIsoTimestamp, resolveThreadLineRange, stripMarkdownPunctuation } from "./utils.js";
+import {
+  classifyRateLimitWindow,
+  parseIsoTimestamp,
+  resolveThreadLineRange,
+  stripMarkdownPunctuation,
+} from "./utils.js";
 
 const COPILOT_LOGINS = new Set([
   "copilot-pull-request-reviewer[bot]",
@@ -132,6 +138,7 @@ export function normalizeCopilotReviewer(input: NormalizerInput): ReviewerExecut
   let status: ReviewerStatus = "PENDING";
   let verdict: ReviewerVerdict = "NONE";
   let rateLimitedAt: string | undefined;
+  let rateLimitWindow: RateLimitWindow | undefined;
   const hasUnresolvedBlocking = findings.some((f) => f.isBlocking && !f.isResolved);
 
   if (!latestReview && threads.length === 0) {
@@ -144,6 +151,7 @@ export function normalizeCopilotReviewer(input: NormalizerInput): ReviewerExecut
     status = "RATE_LIMITED";
     verdict = hasUnresolvedBlocking ? "CHANGES_REQUESTED" : "NONE";
     rateLimitedAt = isFresh ? parseIsoTimestamp(latestReview?.submittedAt) : undefined;
+    rateLimitWindow = classifyRateLimitWindow(latestReview?.body ?? "");
   } else {
     status = "COMPLETED";
     if (latestReview?.state === "CHANGES_REQUESTED" || hasUnresolvedBlocking) {
@@ -166,6 +174,7 @@ export function normalizeCopilotReviewer(input: NormalizerInput): ReviewerExecut
     verdict,
     summary: latestReview?.body ?? undefined,
     ...(rateLimitedAt ? { rateLimitedAt } : {}),
+    ...(rateLimitWindow ? { rateLimitWindow } : {}),
     findings,
     checkRunConclusion: null,
   };

@@ -133,12 +133,13 @@ describe("normalizeCodeRabbitReviewer", () => {
     expect(result.isFresh).toBe(false);
     expect(result.verdict).toBe("NONE");
     expect(result.rateLimitedAt).toBeUndefined();
+    expect(result.rateLimitWindow).toBe("long_window");
     expect(result.checkRunConclusion).toBe("neutral");
     expect(result.findings).toEqual([]);
     expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
   });
 
-  it("populates rateLimitedAt from completed rate-limit check run on head SHA", () => {
+  it("populates rateLimitedAt and burst window from short rate-limit check run on head SHA", () => {
     const checkRuns: GitHubCheckRun[] = [
       {
         id: 11,
@@ -149,7 +150,7 @@ describe("normalizeCodeRabbitReviewer", () => {
         detailsUrl: null,
         output: {
           title: "CodeRabbit Review",
-          summary: "Review limit reached.",
+          summary: "Review limit reached. Please retry in 5 minutes.",
           text: null,
         },
         startedAt: null,
@@ -167,6 +168,7 @@ describe("normalizeCodeRabbitReviewer", () => {
 
     expect(result.status).toBe("RATE_LIMITED");
     expect(result.rateLimitedAt).toBe("2026-11-16T02:58:40Z");
+    expect(result.rateLimitWindow).toBe("burst");
     expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
   });
 

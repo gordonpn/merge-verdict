@@ -607,4 +607,23 @@ describe("repository .github/merge-verdict.yml policy", () => {
     const config = parseConfig("required_reviewers:\n  - custom-external-reviewer\n");
     expect(config.requiredReviewers).toEqual(["custom-external-reviewer"]);
   });
+
+  it("parses valid long_window_rate_limit_timeout_minutes", () => {
+    const config = parseConfig(`
+allow_advisory_exemptions: true
+rate_limit_timeout_minutes: 30
+long_window_rate_limit_timeout_minutes: 0
+`);
+    expect(config.longWindowRateLimitTimeoutMinutes).toBe(0);
+  });
+
+  it("rejects invalid long_window_rate_limit_timeout_minutes fail-closed", () => {
+    expect(() => parseConfig("long_window_rate_limit_timeout_minutes: -1\n")).toThrow();
+    expect(() =>
+      parseConfig(`
+rate_limit_timeout_minutes: 15
+long_window_rate_limit_timeout_minutes: 20
+`),
+    ).toThrow();
+  });
 });

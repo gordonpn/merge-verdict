@@ -1,7 +1,43 @@
 import { z } from "zod";
 import type { GitHubCheckRun } from "../collector/github-collector.js";
+import type { RateLimitWindow } from "../models/reviewer.js";
 
 const IsoDatetimeSchema = z.string().datetime();
+const LONG_WINDOW_RATE_LIMIT_PATTERNS = [
+  /\binsufficient remaining quota\b/i,
+  /\bcodex\s+usage limits?\b/i,
+  /\bfor the last \d+ days?\b/i,
+  /\b(?:daily|weekly|monthly|billing)\s+(?:review\s+)?(?:limit|quota|budget|cycle|period)\b/i,
+  /\b(?:in|for|after|wait)\s+(?:about\s+)?(?:[2-9]|\d{2,})(?:\.\d+)?\s+hours?\b/i,
+  /\b(?:in|for|after|wait)\s+(?:about\s+)?(?:[1-9]\d*(?:\.\d+)?|0\.[1-9]\d*)\s+(?:days?|weeks?|months?)\b/i,
+  /\bfree limit to reset\b/i,
+];
+
+function secondsForRateLimitUnit(unit: string): number {
+  if (unit.startsWith("month")) return 2_592_000;
+  if (unit.startsWith("week")) return 604_800;
+  if (unit.startsWith("day")) return 86_400;
+  if (unit.startsWith("hour")) return 3_600;
+  if (unit.startsWith("second")) return 1;
+  return 60;
+}
+
+/** Classifies rate-limit text as a short burst cooldown or a multi-hour/multi-day quota lockout. */
+export function classifyRateLimitWindow(text: string): RateLimitWindow {
+  const retry = text.match(
+    /\b(?:(?:retry|try again|resets?|request another review)\s+(?:in|after|for)|wait(?:\s+(?:in|after|for))?)\s+(?:about\s+)?(\d+(?:\.\d+)?)\s+(seconds?|minutes?|hours?|days?|weeks?|months?)\b/i,
+  );
+  if (retry) {
+    const amount = Number(retry[1]);
+    const unit = retry[2]?.toLowerCase() ?? "minute";
+    return amount * secondsForRateLimitUnit(unit) >= 7_200 ? "long_window" : "burst";
+  }
+  return LONG_WINDOW_RATE_LIMIT_PATTERNS.some((pattern) =>
+    new RegExp(pattern.source, pattern.flags).test(text),
+  )
+    ? "long_window"
+    : "burst";
+}
 
 /**
  * Strips leading and trailing Markdown formatting punctuation and whitespace from a string.
