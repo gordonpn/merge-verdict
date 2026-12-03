@@ -154,6 +154,8 @@ describe("Codex quota provenance", () => {
 
     expect(result.status).toBe("STALE");
     expect(result.isFresh).toBe(false);
+    expect(result.rateLimitedAt).toBeUndefined();
+    expect(result.rateLimitWindow).toBeUndefined();
   });
 
   it.each([
