@@ -139,6 +139,44 @@ export const VerificationRulesConfigSchema = z.union([
 export type VerificationRulesConfig = z.infer<typeof BaseVerificationRulesConfigSchema>;
 
 /**
+ * Zod schema validating a fallback reviewer quorum group.
+ */
+export const ReviewerGroupConfigSchema = z
+  .strictObject({
+    name: z.string().trim().min(1).optional(),
+    reviewers: z.array(z.string().trim().min(1)).min(1),
+    minCompleted: z.number().int().positive().default(1),
+  })
+  .superRefine((group, context) => {
+    const seen = new Set<string>();
+    for (let index = 0; index < group.reviewers.length; index++) {
+      const reviewerId = group.reviewers[index];
+      if (reviewerId === undefined) continue;
+      const normalized = reviewerId.toLowerCase();
+      if (seen.has(normalized)) {
+        context.addIssue({
+          code: "custom",
+          path: ["reviewers", index],
+          message: `Duplicate reviewer "${reviewerId}" in reviewer group.`,
+        });
+      }
+      seen.add(normalized);
+    }
+    if (group.minCompleted > group.reviewers.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["minCompleted"],
+        message: "minCompleted cannot exceed the number of reviewers in the group.",
+      });
+    }
+  });
+
+/**
+ * Fallback reviewer group quorum configuration.
+ */
+export type ReviewerGroupConfig = z.infer<typeof ReviewerGroupConfigSchema>;
+
+/**
  * Helper schema accepting either a single string or array of non-empty strings.
  */
 const StringListSchema = z
@@ -229,30 +267,48 @@ const PermittedCheckConclusionsSchema = z.unknown().transform((input, context) =
 /**
  * Internal object schema defining the canonical shape of repository configuration.
  */
-const CanonicalMergeVerdictConfigSchema = z.strictObject({
-  requiredReviewers: StringListSchema,
-  requiredChecks: StringListSchema,
-  blockingSeverityThreshold: z.enum(["HIGH", "MEDIUM", "LOW"]).optional(),
-  permittedCheckConclusions: PermittedCheckConclusionsSchema.optional(),
-  allowAdvisoryExemptions: z.boolean().default(false),
-  rateLimitTimeoutMinutes: z.number().int().positive().default(30),
-  semanticVerification: SemanticVerificationConfigSchema.default({
-    enabled: false,
-    maxTokensPerRun: 4000,
-  }),
-  verification: VerificationRulesConfigSchema.default({
-    requireCurrentHeadSha: true,
-    requireResolvedThreads: true,
-    requireSuccessfulCi: true,
-    requireCodeEvidence: true,
-  }),
-  approval: ApprovalConfigSchema.default({
-    requiredCheck: "merge-verdict",
-    providers: ["none"],
-    requireVerifiedCommit: true,
-    risk: {},
-  }),
-});
+const CanonicalMergeVerdictConfigSchema = z
+  .strictObject({
+    requiredReviewers: StringListSchema,
+    requiredReviewerGroups: z.array(ReviewerGroupConfigSchema).default([]),
+    requiredChecks: StringListSchema,
+    blockingSeverityThreshold: z.enum(["HIGH", "MEDIUM", "LOW"]).optional(),
+    permittedCheckConclusions: PermittedCheckConclusionsSchema.optional(),
+    allowAdvisoryExemptions: z.boolean().default(false),
+    rateLimitTimeoutMinutes: z.number().int().positive().default(30),
+    semanticVerification: SemanticVerificationConfigSchema.default({
+      enabled: false,
+      maxTokensPerRun: 4000,
+    }),
+    verification: VerificationRulesConfigSchema.default({
+      requireCurrentHeadSha: true,
+      requireResolvedThreads: true,
+      requireSuccessfulCi: true,
+      requireCodeEvidence: true,
+    }),
+    approval: ApprovalConfigSchema.default({
+      requiredCheck: "merge-verdict",
+      providers: ["none"],
+      requireVerifiedCommit: true,
+      risk: {},
+    }),
+  })
+  .superRefine((config, context) => {
+    const groupNames = new Set<string>();
+    for (let index = 0; index < config.requiredReviewerGroups.length; index++) {
+      const name = config.requiredReviewerGroups[index]?.name;
+      if (!name) continue;
+      const normalized = name.toLowerCase();
+      if (groupNames.has(normalized)) {
+        context.addIssue({
+          code: "custom",
+          path: ["requiredReviewerGroups", index, "name"],
+          message: `Duplicate reviewer group name "${name}".`,
+        });
+      }
+      groupNames.add(normalized);
+    }
+  });
 
 /**
  * Zod schema validating repository verification policy configuration (.github/merge-verdict.yml).
@@ -274,6 +330,7 @@ export type MergeVerdictConfig = z.infer<typeof CanonicalMergeVerdictConfigSchem
  */
 export const DEFAULT_CONFIG: MergeVerdictConfig = {
   requiredReviewers: [],
+  requiredReviewerGroups: [],
   requiredChecks: [],
   allowAdvisoryExemptions: false,
   rateLimitTimeoutMinutes: 30,

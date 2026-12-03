@@ -2,6 +2,14 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-12-02: Count distinct quorum members within independent fallback pools
+
+- Decision: Count each reviewer once per fallback pool, including waived stale completions, and keep pools independent. Only the members consumed to satisfy `minCompleted` add to `exemptedReviewerIds` or `appliedWaivers`, while every configured group member stays subject to Condition 3 findings and Condition 4 blocking verdicts.
+- Rationale: Counting a waived stale completion twice allowed an unmet pool to pass, and eager exemption recording hid unconsumed deficits or unrelated failures.
+- Rejected alternatives: Rejecting reviewer reuse across pools changes the pooled configuration semantics. Hiding findings or `CHANGES_REQUESTED` from non-consumed group members creates a bypass.
+- Evidence: Regression tests reproduce double-counted waiver passes, overlapping pool ordering, minimal exemption consumption, and unrecoverable `FAILED` precedence.
+- Origin: [Fallback reviewer groups](https://github.com/gordonpn/merge-verdict/issues/206).
+
 ## 2026-11-30: Bound large comment histories and update the trusted publisher pin
 
 - Decision: Keep the comment-list subprocess buffer at 32 MiB and update the workflow's immutable publisher checkout to the committed buffer fix. Responses above that bound fail before the publisher's separate comment or provenance creation; upstream may already have posted its persistent review.
