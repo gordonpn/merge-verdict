@@ -342,12 +342,12 @@ function stripColumns(line: string, columns: number): string {
 
 function ownedFenceMatch(
   line: string,
-  contentColumn: number,
+  minimumIndent: number,
+  maximumIndent: number,
   closing: boolean,
 ): RegExpExecArray | null {
   const indent = measureIndent(line);
-  // A fence inside a list item may be indented at most three columns past the item content.
-  if (indent < contentColumn || indent > contentColumn + 3) {
+  if (indent < minimumIndent || indent > maximumIndent) {
     return null;
   }
   const rest = stripColumns(line, indent);
@@ -378,8 +378,13 @@ function nextFenceState(
   owner: BulletOwner | null = null,
 ): FenceState | null {
   if (current) {
-    if (current.contentColumn !== null) {
-      const closeMatch = ownedFenceMatch(line, current.contentColumn, true);
+    if (current.contentColumn !== null && current.ownerIndent !== null) {
+      const closeMatch = ownedFenceMatch(
+        line,
+        current.ownerIndent,
+        current.contentColumn + 3,
+        true,
+      );
       const marker = closeMatch?.[1];
       if (marker && marker[0] === current.char && marker.length >= current.length) {
         return null;
@@ -395,7 +400,7 @@ function nextFenceState(
   }
 
   if (owner) {
-    const openMatch = ownedFenceMatch(line, owner.contentColumn, false);
+    const openMatch = ownedFenceMatch(line, owner.contentColumn, owner.contentColumn + 3, false);
     const marker = openMatch?.[1];
     if (!marker) {
       return null;

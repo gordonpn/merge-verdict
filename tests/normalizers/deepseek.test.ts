@@ -2066,6 +2066,38 @@ None.`,
     expect(result.findings[1]?.isBlocking).toBe(true);
   });
 
+  it("closes a numbered-item fence at the marker column and keeps the next finding", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "1. LOW: Numbered parent",
+      "   ```ts",
+      "   inside",
+      "  ```",
+      "- HIGH: Dash sibling",
+      "  ### 2. HIGH: Sibling heading",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        { ...makeNestedBulletReview("REQUEST CHANGES"), body, bodyDigest: "numbered-fence" },
+      ],
+    });
+
+    expect(result.findings.map((finding) => finding.title)).toEqual([
+      "LOW: Numbered parent",
+      "HIGH: Dash sibling",
+      "HIGH: Sibling heading",
+    ]);
+    expect(result.findings[0]?.description).toContain("inside");
+    expect(result.findings[0]?.description).not.toContain("Sibling heading");
+    expect(result.findings[1]?.isBlocking).toBe(true);
+    expect(result.findings[2]?.isBlocking).toBe(true);
+  });
+
   it("ignores empty bullets, dividers, pre-bullet fences, and stops attaching after unindented prose", () => {
     const body = [
       "## Verdict: REQUEST CHANGES",
