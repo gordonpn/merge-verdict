@@ -28,7 +28,50 @@ import { type ChecksReport, formatChecksReport } from "../publisher/checks-forma
 /**
  * Bot identities that Merge Verdict ignores to prevent self-triggering loops.
  */
-export const SELF_BOT_ACTORS = ["merge-verdict[bot]", "github-actions[bot]"] as const;
+export const SELF_BOT_ACTORS = [
+  "merge-verdict[bot]",
+  "github-actions[bot]",
+  "dependabot[bot]",
+] as const;
+
+/**
+ * Well-known plain-login bots without [bot] suffix that are excluded from interactive events.
+ */
+export const KNOWN_BOT_LOGINS = new Set([
+  "dependabot",
+  "renovate",
+  "snyk-bot",
+  "codecov-commenter",
+  "greenkeeper",
+]);
+
+/**
+ * Authoritative workflow names permitted to trigger verification via workflow_run completions.
+ * Stored with exact casing matching `.github/workflows/merge-verdict.yml`.
+ */
+export const ALLOWED_WORKFLOW_RUN_NAMES = new Set([
+  "ci",
+  "coverage",
+  "CodeQL",
+  "DeepSeek Review",
+  "PR-Agent",
+]);
+
+/**
+ * Known automated reviewer bots permitted to trigger evaluation on pull_request_review events.
+ * Stored in lower-case for case-insensitive normalization against review.user.login.
+ * Actions-based automated reviewers (such as PR-Agent or DeepSeek Review) execute under github-actions[bot]
+ * and evaluate upon workflow completion via workflow_run; they are excluded here to avoid interactive loops.
+ */
+export const ALLOWED_REVIEWER_BOTS = new Set([
+  "coderabbitai",
+  "coderabbitai[bot]",
+  "sourcery-ai",
+  "sourcery-ai[bot]",
+  "copilot-pull-request-reviewer[bot]",
+  "chatgpt-codex-connector",
+  "chatgpt-codex-connector[bot]",
+]);
 
 /**
  * Terminal verdict values emitted by the GitHub Action entry point.
@@ -120,6 +163,13 @@ function isSelfBotLogin(login: string | undefined | null): boolean {
   return SELF_BOT_ACTORS.some((bot) => bot.toLowerCase() === normalized);
 }
 
+function isBotLogin(login: string): boolean {
+  const normalized = login.trim().toLowerCase();
+  return (
+    isSelfBotLogin(normalized) || normalized.endsWith("[bot]") || KNOWN_BOT_LOGINS.has(normalized)
+  );
+}
+
 /**
  * Reads a GitHub Actions input from environment variables without external dependencies.
  * Supports both hyphenated (`INPUT_GITHUB-TOKEN`) and underscored (`INPUT_GITHUB_TOKEN`) forms.
@@ -203,6 +253,29 @@ function getNestedString(
   return typeof value === "string" ? value.trim() : "";
 }
 
+function skipForkReviewEvent(
+  eventName: string,
+  payload: Record<string, unknown> | null,
+): SelfTriggerResult | null {
+  const pullRequestRecord = asRecord(payload?.pull_request);
+  const headRecord = asRecord(pullRequestRecord?.head);
+  const headRepoFullName = getNestedString(headRecord, "repo", "full_name");
+  const repoFullName = getNestedString(payload, "repository", "full_name");
+  if (
+    pullRequestRecord === null ||
+    headRecord === null ||
+    headRepoFullName.length === 0 ||
+    repoFullName.length === 0 ||
+    headRepoFullName.toLowerCase() !== repoFullName.toLowerCase()
+  ) {
+    return {
+      skipped: true,
+      reason: `Ignored ${eventName} event for fork or unattributed pull request "${headRepoFullName || "deleted-fork"}". Refresh fork pull requests via pull_request_target, collaborator issue_comment, or workflow_dispatch.`,
+    };
+  }
+  return null;
+}
+
 /**
  * Evaluates mandatory loop-prevention guards from `docs/events-and-state.md` Section 2.2.
  */
@@ -215,45 +288,244 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   if (eventName === "check_run") {
     const checkRun = asRecord(payload?.check_run);
     const checkName = typeof checkRun?.name === "string" ? checkRun.name.trim() : "";
-    if (
-      checkName.toLowerCase() === requiredCheckName ||
-      checkName.toLowerCase() === "merge-verdict"
-    ) {
+    const normalizedCheckName = checkName.toLowerCase();
+    // Normalize app slug to lowercase to mirror the workflow if gate check.
+    const rawAppSlug = getNestedString(checkRun, "app", "slug");
+    const appSlug = typeof rawAppSlug === "string" ? rawAppSlug.toLowerCase() : "";
+    const isExactSelfCheck =
+      normalizedCheckName === "merge-verdict" ||
+      normalizedCheckName === "runner / merge-verdict" ||
+      normalizedCheckName === requiredCheckName;
+    if (isExactSelfCheck) {
       return {
         skipped: true,
         reason: `Ignored check_run event for self check "${checkName}".`,
       };
     }
+    if (appSlug === "github-actions") {
+      // shortcut: ignores github-actions check runs to avoid duplicate evaluations, relying on workflow_run for Actions completions
+      return {
+        skipped: true,
+        reason: `Ignored check_run event for "${checkName}" from github-actions. Actions workflows refresh via workflow_run.`,
+      };
+    }
+    if (appSlug === "merge-verdict") {
+      return {
+        skipped: true,
+        reason: `Ignored check_run event for "${checkName}" from merge-verdict app.`,
+      };
+    }
+    // Reject unattributed bot-triggered check_run events while allowing verified third-party Apps whose bot login differs from app.slug.
+    const senderRecord = asRecord(payload?.sender);
+    const senderLogin =
+      typeof senderRecord?.login === "string" ? senderRecord.login.trim().toLowerCase() : "";
+    const senderType =
+      typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
+    if (senderType === "bot" && appSlug.length === 0) {
+      return {
+        skipped: true,
+        reason: `Ignored check_run event from bot sender "${senderLogin || actor}" without an attributed app slug.`,
+      };
+    }
+  }
+
+  if (eventName === "workflow_run") {
+    const workflowRun = asRecord(payload?.workflow_run);
+    const workflowName = typeof workflowRun?.name === "string" ? workflowRun.name.trim() : "";
+    const normalizedWorkflowName = workflowName.toLowerCase();
+    if (
+      normalizedWorkflowName === "merge-verdict" ||
+      normalizedWorkflowName === "runner / merge-verdict"
+    ) {
+      return {
+        skipped: true,
+        reason: `Ignored workflow_run event for self workflow "${workflowName}".`,
+      };
+    }
+    const headRepoFullName = getNestedString(workflowRun, "head_repository", "full_name");
+    const repoFullName = getNestedString(payload, "repository", "full_name");
+    if (
+      headRepoFullName.length === 0 ||
+      repoFullName.length === 0 ||
+      headRepoFullName.toLowerCase() !== repoFullName.toLowerCase()
+    ) {
+      return {
+        skipped: true,
+        reason: `Ignored workflow_run event from untrusted or fork repository "${headRepoFullName}". Producer workflows must originate from "${repoFullName}".`,
+      };
+    }
+    if (!ALLOWED_WORKFLOW_RUN_NAMES.has(workflowName)) {
+      return {
+        skipped: true,
+        reason: `Ignored workflow_run event for "${workflowName}". Actions workflows must be allowlisted.`,
+      };
+    }
+    // Allowlisted Actions workflows trigger Checks API re-collection.
+    // Child check runs must be independently observed via the GitHub Checks API before emitting PASS.
+    // Synthetic check runs are never fabricated, and parent workflow errors are not injected into policy inputs.
   }
 
   if (eventName === "pull_request_review") {
-    const reviewLogin = getNestedString(asRecord(payload?.review), "user", "login");
+    const forkSkip = skipForkReviewEvent(eventName, payload);
+    if (forkSkip !== null) {
+      return forkSkip;
+    }
+    const action = typeof payload?.action === "string" ? payload.action.trim().toLowerCase() : "";
+    const reviewRecord = asRecord(payload?.review);
+    const reviewUser = asRecord(reviewRecord?.user);
+    const reviewUserType =
+      typeof reviewUser?.type === "string" ? reviewUser.type.trim().toLowerCase() : "";
+    const reviewLogin = getNestedString(reviewRecord, "user", "login");
+    // Invariant: Self-bots (merge-verdict, github-actions, dependabot) are unconditionally excluded.
     if (isSelfBotLogin(reviewLogin)) {
       return {
         skipped: true,
         reason: `Ignored pull_request_review event authored by "${reviewLogin}".`,
       };
     }
+    // Only registered automated reviewers are permitted to trigger verification so unlisted bots cannot cause re-evaluations.
+    const isBot = isBotLogin(reviewLogin) || reviewUserType === "bot";
+    if (isBot && !ALLOWED_REVIEWER_BOTS.has(reviewLogin.toLowerCase())) {
+      return {
+        skipped: true,
+        reason: `Ignored pull_request_review event authored by unlisted bot "${reviewLogin}".`,
+      };
+    }
+    const senderRecord = asRecord(payload?.sender);
+    const senderLogin = typeof senderRecord?.login === "string" ? senderRecord.login.trim() : "";
+    const senderType =
+      typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
+    const actorIsBot = isBotLogin(actor);
+    const senderIsBot = senderType === "bot" || isBotLogin(senderLogin);
+    // GitHub enforces repository write permission on review dismissals; require a verified human sender for all dismissals.
+    const isHumanDismissal =
+      action === "dismissed" &&
+      !actorIsBot &&
+      !senderIsBot &&
+      actor.length > 0 &&
+      senderLogin.length > 0 &&
+      senderType === "user";
+    if (action === "dismissed") {
+      if (!isHumanDismissal) {
+        return {
+          skipped: true,
+          reason: `Ignored pull_request_review dismissal without verified human sender "${senderLogin || actor}".`,
+        };
+      }
+    } else {
+      if (
+        isBot &&
+        actor.length > 0 &&
+        actor.toLowerCase() !== reviewLogin.toLowerCase() &&
+        !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase())
+      ) {
+        return {
+          skipped: true,
+          reason: `Ignored pull_request_review event where actor "${actor}" does not match reviewer bot "${reviewLogin}".`,
+        };
+      }
+      const actorIsUnlistedBot = actorIsBot && !ALLOWED_REVIEWER_BOTS.has(actor.toLowerCase());
+      const senderIsUnlistedBot =
+        senderIsBot && !ALLOWED_REVIEWER_BOTS.has(senderLogin.toLowerCase());
+      if (actorIsUnlistedBot || senderIsUnlistedBot) {
+        const offendingLogin = actorIsUnlistedBot ? actor : senderLogin || actor;
+        return {
+          skipped: true,
+          reason: `Ignored pull_request_review event triggered by unlisted bot actor "${offendingLogin}".`,
+        };
+      }
+      if (!isBot) {
+        const reviewAssociation =
+          typeof reviewRecord?.author_association === "string"
+            ? reviewRecord.author_association.trim().toUpperCase()
+            : "";
+        const isCollaboratorAssociation =
+          reviewAssociation === "OWNER" ||
+          reviewAssociation === "MEMBER" ||
+          reviewAssociation === "COLLABORATOR";
+        const isSameAuthor =
+          senderLogin.length > 0 && reviewLogin.toLowerCase() === senderLogin.toLowerCase();
+        if (
+          actor.length === 0 ||
+          !senderRecord ||
+          senderType !== "user" ||
+          !isSameAuthor ||
+          !isCollaboratorAssociation
+        ) {
+          return {
+            skipped: true,
+            reason: `Ignored pull_request_review event from non-collaborator "${reviewLogin || actor}".`,
+          };
+        }
+      }
+    }
   }
 
   if (eventName === "issue_comment" || eventName === "pull_request_review_comment") {
-    const commentLogin = getNestedString(asRecord(payload?.comment), "user", "login");
-    if (isSelfBotLogin(commentLogin)) {
+    // Fork PR issue_comment refreshes are intentional: GitHubCollector reads fork head.sha via API while loading policy from base.sha.
+    if (eventName === "pull_request_review_comment") {
+      const forkSkip = skipForkReviewEvent(eventName, payload);
+      if (forkSkip !== null) {
+        return forkSkip;
+      }
+    }
+    const commentRecord = asRecord(payload?.comment);
+    const commentUser = asRecord(commentRecord?.user);
+    const commentUserType =
+      typeof commentUser?.type === "string" ? commentUser.type.trim().toLowerCase() : "";
+    const commentLogin = getNestedString(commentRecord, "user", "login");
+    const senderRecord = asRecord(payload?.sender);
+    const senderLogin = typeof senderRecord?.login === "string" ? senderRecord.login.trim() : "";
+    const senderType =
+      typeof senderRecord?.type === "string" ? senderRecord.type.trim().toLowerCase() : "";
+    const commentAssociation =
+      typeof commentRecord?.author_association === "string"
+        ? commentRecord.author_association.trim().toUpperCase()
+        : "";
+    // Reject all bot-authored comments to avoid interactive amplification and evidence mutation surfaces.
+    if (isBotLogin(commentLogin) || commentUserType === "bot") {
       return {
         skipped: true,
         reason: `Ignored ${eventName} event authored by "${commentLogin}".`,
       };
     }
+    if (
+      isBotLogin(actor) ||
+      isBotLogin(senderLogin) ||
+      (senderType.length > 0 && senderType !== "user")
+    ) {
+      return {
+        skipped: true,
+        reason: `Ignored ${eventName} event triggered by bot actor "${actor || senderLogin}".`,
+      };
+    }
+    // GitHub webhook payloads provide server-computed author_association on comments rather than sender objects,
+    // so require same-author sender identity alongside collaborator association on the comment.
+    const isSameAuthor =
+      senderLogin.length > 0 && commentLogin.toLowerCase() === senderLogin.toLowerCase();
+    const isCollaborator =
+      (commentAssociation === "OWNER" ||
+        commentAssociation === "MEMBER" ||
+        commentAssociation === "COLLABORATOR") &&
+      senderType === "user" &&
+      isSameAuthor;
+    if (actor.length === 0 || !senderRecord || !isCollaborator) {
+      return {
+        skipped: true,
+        reason: `Ignored ${eventName} event from non-collaborator "${senderLogin}".`,
+      };
+    }
   }
 
-  if (isSelfBotLogin(actor)) {
+  const isCompletionEvent = eventName === "workflow_run" || eventName === "check_run";
+  if (!isCompletionEvent && isSelfBotLogin(actor)) {
     return {
       skipped: true,
       reason: `Ignored event triggered by bot actor "${actor}".`,
     };
   }
 
-  if (eventName !== "workflow_dispatch") {
+  if (!isCompletionEvent && eventName !== "workflow_dispatch") {
     const senderLogin = getNestedString(payload, "sender", "login");
     if (isSelfBotLogin(senderLogin)) {
       return {
@@ -355,11 +627,62 @@ export function extractPullRequestNumber(
     return parsePositiveSafeInteger(issue.number);
   }
 
+  // Defensive guard: reject synthesized payloads where both run blocks are present with conflicting PR associations.
   const checkRun = asRecord(payload.check_run);
-  if (Array.isArray(checkRun?.pull_requests) && checkRun.pull_requests.length === 1) {
-    const firstPr = asRecord(checkRun.pull_requests[0]);
-    if (firstPr?.number !== undefined && firstPr.number !== null) {
-      return parsePositiveSafeInteger(firstPr.number);
+  const workflowRun = asRecord(payload.workflow_run);
+  const checkRunPrs = Array.isArray(checkRun?.pull_requests) ? checkRun.pull_requests : null;
+  const workflowRunPrs = Array.isArray(workflowRun?.pull_requests)
+    ? workflowRun.pull_requests
+    : null;
+  if ((checkRunPrs && checkRunPrs.length > 1) || (workflowRunPrs && workflowRunPrs.length > 1)) {
+    return null;
+  }
+  if (checkRunPrs && workflowRunPrs && checkRunPrs.length === 1 && workflowRunPrs.length === 1) {
+    const checkPrNum = parsePositiveSafeInteger(asRecord(checkRunPrs[0])?.number);
+    const wfPrNum = parsePositiveSafeInteger(asRecord(workflowRunPrs[0])?.number);
+    if (checkPrNum === null || wfPrNum === null || checkPrNum !== wfPrNum) {
+      return null;
+    }
+  }
+
+  // Evaluates check_run before workflow_run because check_run payloads carry direct check associations.
+  for (const runKey of ["check_run", "workflow_run"] as const) {
+    const runRecord = asRecord(payload[runKey]);
+    if (runKey === "check_run") {
+      const checkName =
+        typeof runRecord?.name === "string" ? runRecord.name.trim().toLowerCase() : "";
+      const appSlug = getNestedString(runRecord, "app", "slug").toLowerCase();
+      const senderType = getNestedString(payload, "sender", "type").toLowerCase();
+      if (
+        checkName === "merge-verdict" ||
+        checkName === "runner / merge-verdict" ||
+        appSlug === "github-actions" ||
+        appSlug === "merge-verdict" ||
+        (senderType === "bot" && appSlug.length === 0)
+      ) {
+        continue;
+      }
+    }
+    if (runKey === "workflow_run") {
+      const workflowName = typeof runRecord?.name === "string" ? runRecord.name.trim() : "";
+      if (!ALLOWED_WORKFLOW_RUN_NAMES.has(workflowName)) {
+        continue;
+      }
+      const headRepo = getNestedString(runRecord, "head_repository", "full_name");
+      const baseRepo = getNestedString(payload, "repository", "full_name");
+      if (
+        headRepo.length === 0 ||
+        baseRepo.length === 0 ||
+        headRepo.toLowerCase() !== baseRepo.toLowerCase()
+      ) {
+        continue;
+      }
+    }
+    if (Array.isArray(runRecord?.pull_requests) && runRecord.pull_requests.length === 1) {
+      const firstPr = asRecord(runRecord.pull_requests[0]);
+      if (firstPr?.number !== undefined && firstPr.number !== null) {
+        return parsePositiveSafeInteger(firstPr.number);
+      }
     }
   }
 
@@ -493,16 +816,39 @@ function formatError(error: unknown): string {
   return sanitizeDiagnostic(error instanceof Error ? error.message : String(error));
 }
 
+function isOwnedCheckArtifact(
+  checkRun: GitHubPullRequestData["checkRuns"][number],
+  requiredCheckName: string,
+): boolean {
+  const normalizedName = checkRun.name.trim().toLowerCase();
+  const normalizedRequired = requiredCheckName.trim().toLowerCase() || "merge-verdict";
+  const normalizedAppSlug = (checkRun.appSlug ?? "").trim().toLowerCase();
+  if (normalizedName === "runner / merge-verdict") {
+    return normalizedAppSlug === "github-actions";
+  }
+  if (normalizedName === "merge-verdict" || normalizedName === normalizedRequired) {
+    return normalizedAppSlug === "github-actions" || normalizedAppSlug === "merge-verdict";
+  }
+  return false;
+}
+
 function buildSnapshot(
   prData: GitHubPullRequestData,
   capturedAt: string,
+  requiredCheckName: string,
   normalizers?: readonly ReviewerNormalizer[],
 ): ReviewSnapshot {
-  return buildReviewSnapshotFromPullRequest(prData, {
+  const filteredPrData: GitHubPullRequestData = {
+    ...prData,
+    checkRuns: prData.checkRuns.filter(
+      (checkRun) => !isOwnedCheckArtifact(checkRun, requiredCheckName),
+    ),
+  };
+  return buildReviewSnapshotFromPullRequest(filteredPrData, {
     capturedAt,
     ...(normalizers ? { normalizers } : {}),
-    ...(prData.ancestorCommitShas !== undefined
-      ? { ancestorCommitShas: prData.ancestorCommitShas }
+    ...(filteredPrData.ancestorCommitShas !== undefined
+      ? { ancestorCommitShas: filteredPrData.ancestorCommitShas }
       : {}),
   });
 }
@@ -548,6 +894,8 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     });
   }
 
+  // Invariant: Unindexed or missing check runs are never synthesized with placeholder records.
+  // Downstream policy evaluation verifies observed Checks API state directly.
   const selfTrigger = isSelfTriggeredEvent({
     eventName: env.GITHUB_EVENT_NAME,
     actor: env.GITHUB_ACTOR,
@@ -649,7 +997,12 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     collector = options.collector ?? (options.createCollector ?? createGitHubCollector)(token);
     initialPrData = await collector.collectPullRequest(collectInput);
     config = parseConfig(initialPrData.policyContent);
-    snapshot = buildSnapshot(initialPrData, evaluatedAt, options.normalizers);
+    snapshot = buildSnapshot(
+      initialPrData,
+      evaluatedAt,
+      config.approval.requiredCheck,
+      options.normalizers,
+    );
   } catch (error) {
     let diagnostic = formatError(error);
     if (checksClient !== undefined && trustedRepository !== null && trustedHeadSha !== null) {
@@ -697,7 +1050,12 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
 
   try {
     const finalPrData = await collector.collectPullRequest(collectInput);
-    const finalReviewSnapshot = buildSnapshot(finalPrData, evaluatedAt, options.normalizers);
+    const finalReviewSnapshot = buildSnapshot(
+      finalPrData,
+      evaluatedAt,
+      config.approval.requiredCheck,
+      options.normalizers,
+    );
     const collectionDrifted = hasCollectionDrift(initialPrData, finalPrData, trackBodyFreshness);
     finalSnapshot = {
       headSha: finalReviewSnapshot.headSha,
@@ -757,7 +1115,12 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
         if (hasCollectionDrift(initialPrData, latest, trackBodyFreshness)) {
           return `stale-policy-or-paths:${snapshot.stateFingerprint}`;
         }
-        return buildSnapshot(latest, evaluatedAt, options.normalizers).stateFingerprint;
+        return buildSnapshot(
+          latest,
+          evaluatedAt,
+          config.approval.requiredCheck,
+          options.normalizers,
+        ).stateFingerprint;
       },
     });
     evaluation = { ...evaluation, verdict: publication.verdict };
@@ -789,6 +1152,8 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     });
   }
 
+  // Invariant: Allowlisted workflow_run completions trigger fresh Checks API collection.
+  // Synthetic execution errors are not pushed on completion; observed checks determine the verdict.
   const checksReport = formatChecksReport(snapshot, {
     verdict: evaluation.verdict,
     evaluatedAt,

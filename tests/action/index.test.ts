@@ -330,6 +330,184 @@ describe("repository and pull request number extraction", () => {
 
     expect(
       extractPullRequestNumber(undefined, {
+        check_run: { name: "merge-verdict", pull_requests: [{ number: 77 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: { name: "runner / merge-verdict", pull_requests: [{ number: 77 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: {
+          name: "ci / test",
+          app: { slug: "github-actions" },
+          pull_requests: [{ number: 77 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: {
+          name: "Custom Policy Check",
+          app: { slug: "merge-verdict" },
+          pull_requests: [{ number: 77 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        sender: { login: "unrelated[bot]", type: "Bot" },
+        check_run: {
+          name: "custom-ci / test",
+          pull_requests: [{ number: 77 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBe(88);
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "CI",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: { name: "ci", pull_requests: [{ number: 88 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        workflow_run: { name: "unlisted-workflow", pull_requests: [{ number: 88 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        workflow_run: { name: "ci", pull_requests: [{ number: 88 }, { number: 89 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: { pull_requests: [{ number: 88 }, { number: 89 }] },
+        workflow_run: { name: "ci", pull_requests: [{ number: 88 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: { pull_requests: [{ number: 88 }] },
+        workflow_run: { name: "ci", pull_requests: [{ number: 88 }, { number: 89 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: { pull_requests: [{ number: 88 }] },
+        workflow_run: { name: "ci", pull_requests: [{ number: 89 }] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: { name: "custom-ci / test", pull_requests: [{ number: "88" }] },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBe(88);
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: { name: "custom-ci / test", pull_requests: [{ number: "abc" }] },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        check_run: { pull_requests: [{ number: 88 }] },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBe(88);
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        workflow_run: { name: "ci", pull_requests: [] },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "attacker/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+          pull_requests: [{ number: 88 }],
+        },
+      }),
+    ).toBe(88);
+
+    expect(extractPullRequestNumber("0", { pull_request: { number: 99 } })).toBeNull();
+    expect(extractPullRequestNumber("-1", { pull_request: { number: 99 } })).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
         check_run: { pull_requests: [{}] },
       }),
     ).toBeNull();
@@ -346,7 +524,159 @@ describe("repository and pull request number extraction", () => {
 });
 
 describe("isSelfTriggeredEvent loop prevention", () => {
-  it.each(["merge-verdict[bot]", "github-actions[bot]"])(
+  it.each([
+    ["github-actions[bot]", "maintainer"],
+    ["maintainer", "other-app[bot]"],
+    ["", "maintainer"],
+    ["maintainer", undefined],
+  ] as const)(
+    "skips bot-authored comment actions across actor %s and sender %s",
+    (actor, sender) => {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "issue_comment",
+          actor,
+          payload: {
+            action: "deleted",
+            ...(sender ? { sender: { login: sender, type: "User" } } : {}),
+            comment: {
+              user: { login: "github-actions[bot]" },
+              author_association: "COLLABORATOR",
+            },
+          },
+        }).skipped,
+      ).toBe(true);
+    },
+  );
+
+  it("requires same-author collaborator association on comment.author_association", () => {
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "renovate",
+        payload: {
+          action: "edited",
+          sender: { login: "renovate", type: "Bot" },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    // Human deletions of bot comments fail closed; maintainers refresh via workflow_dispatch.
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "deleted",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    // Cross-author deletions of another human comment fail closed because comment.author_association belongs to the author.
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "deleted",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "other-collaborator" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    // Realistic GitHub webhook shape (no sender.author_association): same-author collaborator passes.
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "gordonpn", type: "User" },
+            author_association: "OWNER",
+          },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "gordonpn", type: "User" },
+            author_association: "MEMBER",
+          },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: { login: "gordonpn" },
+          comment: {
+            user: { login: "gordonpn" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: { login: "gordonpn", type: "Organization" },
+          comment: {
+            user: { login: "gordonpn" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "stranger",
+        payload: {
+          action: "created",
+          sender: { login: "stranger", type: "User" },
+          comment: {
+            user: { login: "stranger" },
+            author_association: "CONTRIBUTOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+  });
+
+  it.each(["merge-verdict[bot]", "github-actions[bot]", "dependabot[bot]"])(
     "skips events triggered by %s",
     (botActor) => {
       const result = isSelfTriggeredEvent({
@@ -376,6 +706,8 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       eventName: "pull_request_review",
       actor: "octocat",
       payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
         review: { user: { login: "merge-verdict[bot]" } },
       },
     });
@@ -385,15 +717,216 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(
       isSelfTriggeredEvent({
         eventName: "pull_request_review",
-        actor: "octocat",
+        actor: "reviewer-human",
         payload: {
-          review: { user: { login: "reviewer-human" } },
+          action: "submitted",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "reviewer-human", type: "User" },
+          review: {
+            user: { login: "reviewer-human", type: "User" },
+            author_association: "COLLABORATOR",
+          },
         },
       }).skipped,
     ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "contributor-human",
+        payload: {
+          action: "submitted",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "contributor-human", type: "User" },
+          review: {
+            user: { login: "contributor-human", type: "User" },
+            author_association: "CONTRIBUTOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "contributor-human",
+        payload: {
+          action: "edited",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "contributor-human", type: "User" },
+          review: {
+            user: { login: "contributor-human", type: "User" },
+            author_association: "NONE",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "reviewer-human",
+        payload: {
+          action: "submitted",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "other-user", type: "User" },
+          review: {
+            user: { login: "reviewer-human", type: "User" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "reviewer-human",
+        payload: {
+          action: "submitted",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "reviewer-human", type: "User" },
+          review: { user: { login: "reviewer-human", type: "User" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "gordonpn",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "reviewer-human", type: "User" }, author_association: "NONE" },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai[bot]",
+        payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "unlisted-bot[bot]",
+        payload: {
+          review: { user: { login: "unlisted-bot[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "evil-app",
+        payload: {
+          review: { user: { login: "evil-app", type: "Bot" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "gordonpn",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "unlisted-relay[bot]",
+        payload: {
+          action: "dismissed",
+          sender: { login: "unlisted-relay[bot]", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai[bot]",
+        payload: {
+          action: "edited",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "coderabbitai[bot]", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai[bot]",
+        payload: {
+          action: "submitted",
+          sender: { login: "unlisted-relay[bot]", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    const sameRepo = {
+      repository: { full_name: "gordonpn/merge-verdict" },
+      pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+    };
+    const unlistedAuthor = isSelfTriggeredEvent({
+      eventName: "pull_request_review",
+      actor: "stranger[bot]",
+      payload: {
+        action: "submitted",
+        ...sameRepo,
+        review: { user: { login: "stranger[bot]", type: "Bot" } },
+      },
+    });
+    expect(unlistedAuthor.skipped).toBe(true);
+    expect(unlistedAuthor.reason).toContain('unlisted bot "stranger[bot]"');
+
+    const actorMismatch = isSelfTriggeredEvent({
+      eventName: "pull_request_review",
+      actor: "unlisted-relay[bot]",
+      payload: {
+        action: "submitted",
+        ...sameRepo,
+        sender: { login: "coderabbitai[bot]", type: "Bot" },
+        review: { user: { login: "coderabbitai[bot]", type: "Bot" } },
+      },
+    });
+    expect(actorMismatch.skipped).toBe(true);
+    expect(actorMismatch.reason).toContain(
+      'actor "unlisted-relay[bot]" does not match reviewer bot "coderabbitai[bot]"',
+    );
   });
 
-  it("skips issue_comment events authored by Merge Verdict or GitHub Actions bots", () => {
+  it("skips issue_comment events authored by bots, cross-author actors, or non-collaborators", () => {
     const result = isSelfTriggeredEvent({
       eventName: "issue_comment",
       actor: "octocat",
@@ -409,10 +942,292 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         eventName: "pull_request_review_comment",
         actor: "octocat",
         payload: {
-          comment: { user: { login: "reviewer-human" } },
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "octocat", type: "User" },
+          comment: { user: { login: "octocat" }, author_association: "COLLABORATOR" },
         },
       }).skipped,
     ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "octocat",
+        payload: {
+          sender: { login: "octocat", type: "User" },
+          comment: { user: { login: "reviewer-human" }, author_association: "COLLABORATOR" },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "octocat",
+        payload: {
+          comment: { user: { login: "reviewer-human" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "deleted",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "edited",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "github-actions[bot]" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "",
+        payload: {
+          action: "deleted",
+          comment: { user: { login: "github-actions[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "fork-contributor",
+        payload: {
+          action: "edited",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "fork-contributor/merge-verdict" } } },
+          sender: { login: "fork-contributor" },
+          comment: { user: { login: "github-actions[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "codecov-commenter",
+        payload: {
+          action: "created",
+          sender: { login: "codecov-commenter", type: "Bot" },
+          comment: { user: { login: "codecov-commenter" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "codecov[bot]",
+        payload: {
+          action: "created",
+          sender: { login: "codecov[bot]", type: "Bot" },
+          comment: { user: { login: "codecov[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "gordonpn",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "gordonpn",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "fork-contributor/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "gordonpn",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: null } },
+          sender: { login: "gordonpn", type: "User" },
+          review: { user: { login: "coderabbitai[bot]" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "fork-contributor/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "gordonpn", type: "User" },
+          comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    for (const reviewEvent of ["pull_request_review", "pull_request_review_comment"] as const) {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: reviewEvent,
+          actor: "gordonpn",
+          payload: {
+            action: reviewEvent === "pull_request_review" ? "dismissed" : "created",
+            repository: { full_name: "gordonpn/merge-verdict" },
+            pull_request: { head: null },
+            sender: { login: "gordonpn", type: "User" },
+            ...(reviewEvent === "pull_request_review"
+              ? { review: { user: { login: "coderabbitai[bot]" } } }
+              : { comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" } }),
+          },
+        }).skipped,
+      ).toBe(true);
+
+      expect(
+        isSelfTriggeredEvent({
+          eventName: reviewEvent,
+          actor: "gordonpn",
+          payload: {
+            action: reviewEvent === "pull_request_review" ? "dismissed" : "created",
+            repository: { full_name: "gordonpn/merge-verdict" },
+            sender: { login: "gordonpn", type: "User" },
+            ...(reviewEvent === "pull_request_review"
+              ? { review: { user: { login: "coderabbitai[bot]" } } }
+              : { comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" } }),
+          },
+        }).skipped,
+      ).toBe(true);
+
+      expect(
+        isSelfTriggeredEvent({
+          eventName: reviewEvent,
+          actor: "gordonpn",
+          payload: {
+            action: reviewEvent === "pull_request_review" ? "dismissed" : "created",
+            pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+            sender: { login: "gordonpn", type: "User" },
+            ...(reviewEvent === "pull_request_review"
+              ? { review: { user: { login: "coderabbitai[bot]" } } }
+              : { comment: { user: { login: "gordonpn" }, author_association: "COLLABORATOR" } }),
+          },
+        }).skipped,
+      ).toBe(true);
+    }
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "gordonpn",
+        payload: {
+          action: "created",
+          sender: { login: "gordonpn", type: "User" },
+          comment: {
+            user: { login: "gordonpn" },
+            author_association: "COLLABORATOR",
+          },
+        },
+      }).skipped,
+    ).toBe(false);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "issue_comment",
+        actor: "stranger",
+        payload: {
+          action: "created",
+          sender: { login: "stranger", type: "User" },
+          comment: { user: { login: "stranger" }, author_association: "NONE" },
+        },
+      }).skipped,
+    ).toBe(true);
+  });
+
+  it("skips check_run events matching the configured required check name while allowing unrelated checks", () => {
+    const skippedResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      requiredCheckName: "Merge Verdict / policy",
+      payload: {
+        check_run: { name: "Merge Verdict / policy" },
+      },
+    });
+    expect(skippedResult.skipped).toBe(true);
+    expect(skippedResult.reason).toContain("Merge Verdict / policy");
+
+    const mixedCaseSkipped = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      requiredCheckName: "Merge Verdict / policy",
+      payload: {
+        check_run: { name: "merge verdict / policy" },
+      },
+    });
+    expect(mixedCaseSkipped.skipped).toBe(true);
+    expect(mixedCaseSkipped.reason).toContain("merge verdict / policy");
+
+    const allowedResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      requiredCheckName: "Merge Verdict / policy",
+      payload: {
+        check_run: { name: "ci" },
+      },
+    });
+    expect(allowedResult.skipped).toBe(false);
   });
 
   it("skips check_run events for the merge-verdict check run", () => {
@@ -425,6 +1240,353 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     });
     expect(result.skipped).toBe(true);
     expect(result.reason).toContain("merge-verdict");
+
+    const runnerCheckResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      payload: {
+        check_run: { name: "runner / merge-verdict" },
+      },
+    });
+    expect(runnerCheckResult.skipped).toBe(true);
+    expect(runnerCheckResult.reason).toContain("runner / merge-verdict");
+  });
+
+  it("skips check_run events from the github-actions app to avoid duplicate workflow_run refreshes", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      payload: {
+        check_run: {
+          name: "ci / test",
+          app: { slug: "github-actions" },
+        },
+      },
+    });
+    expect(result.skipped).toBe(true);
+    expect(result.reason).toContain(
+      "from github-actions. Actions workflows refresh via workflow_run",
+    );
+  });
+
+  it("skips check_run events from GitHub-Actions with mixed casing", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      payload: {
+        check_run: {
+          name: "ci / test",
+          app: { slug: "GitHub-Actions" },
+        },
+      },
+    });
+    expect(result.skipped).toBe(true);
+    expect(result.reason).toContain(
+      "from github-actions. Actions workflows refresh via workflow_run",
+    );
+  });
+
+  it("allows non-self check_run events when app or app.slug is absent or non-app integration", () => {
+    const noAppResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      payload: {
+        check_run: {
+          name: "custom-ci / test",
+        },
+      },
+    });
+    expect(noAppResult.skipped).toBe(false);
+
+    const noAppSlugResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "octocat",
+      payload: {
+        check_run: {
+          name: "custom-ci / test",
+          app: { id: 123 },
+        },
+      },
+    });
+    expect(noAppSlugResult.skipped).toBe(false);
+
+    const thirdPartyDisplayLoginResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "codecov-commenter",
+      payload: {
+        sender: { login: "codecov-commenter", type: "Bot" },
+        check_run: {
+          name: "codecov/patch",
+          app: { slug: "codecov" },
+        },
+      },
+    });
+    expect(thirdPartyDisplayLoginResult.skipped).toBe(false);
+
+    const mergeVerdictAppCheckResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "merge-verdict[bot]",
+      payload: {
+        sender: { login: "merge-verdict[bot]", type: "Bot" },
+        check_run: {
+          name: "Custom Policy Check",
+          app: { slug: "merge-verdict" },
+        },
+      },
+    });
+    expect(mergeVerdictAppCheckResult.skipped).toBe(true);
+    expect(mergeVerdictAppCheckResult.reason).toContain("from merge-verdict app");
+
+    const unattributedBotSenderResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "unrelated[bot]",
+      payload: {
+        sender: { login: "unrelated[bot]", type: "Bot" },
+        check_run: {
+          name: "custom-ci / test",
+        },
+      },
+    });
+    expect(unattributedBotSenderResult.skipped).toBe(true);
+    expect(unattributedBotSenderResult.reason).toContain("without an attributed app slug");
+
+    const emptySlugBotSenderResult = isSelfTriggeredEvent({
+      eventName: "check_run",
+      actor: "unrelated[bot]",
+      payload: {
+        sender: { login: "unrelated[bot]", type: "Bot" },
+        check_run: {
+          name: "custom-ci / test",
+          app: { slug: "" },
+        },
+      },
+    });
+    expect(emptySlugBotSenderResult.skipped).toBe(true);
+    expect(emptySlugBotSenderResult.reason).toContain("without an attributed app slug");
+  });
+
+  it("allows pull_request_review events authored by third-party bot reviewers", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "pull_request_review",
+      actor: "coderabbitai[bot]",
+      payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+        review: {
+          user: { login: "coderabbitai[bot]" },
+        },
+      },
+    });
+    expect(result.skipped).toBe(false);
+  });
+
+  it("skips workflow_run events for merge-verdict while allowing parent CI workflows", () => {
+    const selfRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        workflow_run: { name: "merge-verdict" },
+      },
+    });
+    expect(selfRun.skipped).toBe(true);
+    expect(selfRun.reason).toContain("merge-verdict");
+
+    const selfJobRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        workflow_run: { name: "runner / merge-verdict" },
+      },
+    });
+    expect(selfJobRun.skipped).toBe(true);
+    expect(selfJobRun.reason).toContain("runner / merge-verdict");
+
+    for (const name of ["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]) {
+      const parentCiRun = isSelfTriggeredEvent({
+        eventName: "workflow_run",
+        actor: "octocat",
+        payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          workflow_run: {
+            name,
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+          },
+        },
+      });
+      expect(parentCiRun.skipped).toBe(false);
+    }
+
+    for (const mismatchedName of ["CI", "codeql", "pr-agent"]) {
+      const mismatchedRun = isSelfTriggeredEvent({
+        eventName: "workflow_run",
+        actor: "octocat",
+        payload: {
+          repository: { full_name: "gordonpn/merge-verdict" },
+          workflow_run: {
+            name: mismatchedName,
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+          },
+        },
+      });
+      expect(mismatchedRun.skipped).toBe(true);
+      expect(mismatchedRun.reason).toContain("Actions workflows must be allowlisted");
+    }
+
+    const unlistedRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "deploy-docs",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+        },
+      },
+    });
+    expect(unlistedRun.skipped).toBe(true);
+    expect(unlistedRun.reason).toContain("Actions workflows must be allowlisted");
+
+    const missingHeadRepoRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: { name: "ci" },
+      },
+    });
+    expect(missingHeadRepoRun.skipped).toBe(true);
+    expect(missingHeadRepoRun.reason).toContain("from untrusted or fork repository");
+
+    const forkRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "attacker/merge-verdict" },
+        },
+      },
+    });
+    expect(forkRun.skipped).toBe(true);
+    expect(forkRun.reason).toContain("from untrusted or fork repository");
+
+    const missingPayloadRepoRun = isSelfTriggeredEvent({
+      eventName: "workflow_run",
+      actor: "octocat",
+      payload: {
+        workflow_run: {
+          name: "ci",
+          head_repository: { full_name: "gordonpn/merge-verdict" },
+        },
+      },
+    });
+    expect(missingPayloadRepoRun.skipped).toBe(true);
+    expect(missingPayloadRepoRun.reason).toContain("from untrusted or fork repository");
+  });
+
+  it("skips plain-login bots without [bot] suffix on interactive events", () => {
+    for (const botLogin of [
+      "renovate",
+      "dependabot",
+      "snyk-bot",
+      "codecov-commenter",
+      "greenkeeper",
+    ]) {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "issue_comment",
+          actor: botLogin,
+          payload: {
+            action: "edited",
+            sender: { login: botLogin, type: "User", author_association: "COLLABORATOR" },
+            comment: { user: { login: "github-actions[bot]" } },
+          },
+        }).skipped,
+      ).toBe(true);
+    }
+  });
+
+  it("rejects an unlisted bot sender even when the review author is human", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "pull_request_review",
+      actor: "octocat",
+      payload: {
+        repository: { full_name: "gordonpn/merge-verdict" },
+        pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+        review: { user: { login: "octocat", type: "User" } },
+        sender: { login: "unlisted[bot]", type: "Bot" },
+      },
+    });
+
+    expect(result).toEqual({
+      skipped: true,
+      reason: 'Ignored pull_request_review event triggered by unlisted bot actor "unlisted[bot]".',
+    });
+
+    for (const reviewAuthor of [
+      { login: "coderabbitai[bot]", type: "Bot" },
+      { login: "reviewer-human", type: "User" },
+    ] as const) {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "pull_request_review",
+          actor: "gordonpn",
+          payload: {
+            action: "dismissed",
+            repository: { full_name: "gordonpn/merge-verdict" },
+            pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+            sender: { login: "gordonpn" },
+            review: { user: reviewAuthor },
+          },
+        }).skipped,
+      ).toBe(true);
+
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "pull_request_review",
+          actor: "unlisted-relay",
+          payload: {
+            action: "dismissed",
+            repository: { full_name: "gordonpn/merge-verdict" },
+            pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+            sender: { login: "unlisted-relay", type: "Bot" },
+            review: { user: reviewAuthor },
+          },
+        }).skipped,
+      ).toBe(true);
+    }
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai[bot]",
+        payload: {
+          action: "dismissed",
+          repository: { full_name: "gordonpn/merge-verdict" },
+          pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+          sender: { login: "coderabbitai[bot]", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]", type: "Bot" } },
+        },
+      }).skipped,
+    ).toBe(true);
+  });
+
+  it("rejects a bot actor even when the comment sender is a collaborator", () => {
+    const result = isSelfTriggeredEvent({
+      eventName: "issue_comment",
+      actor: "unlisted[bot]",
+      payload: {
+        action: "created",
+        sender: { login: "octocat", type: "User" },
+        comment: { user: { login: "octocat" }, author_association: "COLLABORATOR" },
+      },
+    });
+
+    expect(result).toEqual({
+      skipped: true,
+      reason: 'Ignored issue_comment event triggered by bot actor "unlisted[bot]".',
+    });
   });
 
   it("allows human-triggered workflow_dispatch and third-party check_run events", () => {
@@ -443,6 +1605,103 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         payload: { check_run: { name: "CodeRabbit" } },
       }),
     ).toEqual({ skipped: false, reason: null });
+  });
+
+  it("admits bare allowlisted reviewer logins only when marked Bot and enforces collaborator rules on User accounts", () => {
+    const sameRepo = {
+      repository: { full_name: "gordonpn/merge-verdict" },
+      pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+    };
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai",
+        payload: {
+          action: "submitted",
+          ...sameRepo,
+          sender: { login: "coderabbitai", type: "Bot" },
+          review: { user: { login: "coderabbitai", type: "Bot" } },
+        },
+      }),
+    ).toEqual({ skipped: false, reason: null });
+
+    for (const userType of ["User", undefined] as const) {
+      const nonCollaboratorBareUser = isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai",
+        payload: {
+          action: "submitted",
+          ...sameRepo,
+          sender: { login: "coderabbitai", type: "User" },
+          review: {
+            author_association: "NONE",
+            user: { login: "coderabbitai", ...(userType ? { type: userType } : {}) },
+          },
+        },
+      });
+      expect(nonCollaboratorBareUser.skipped).toBe(true);
+      expect(nonCollaboratorBareUser.reason).toContain("non-collaborator");
+    }
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai[bot]",
+        payload: {
+          action: "dismissed",
+          ...sameRepo,
+          sender: { login: "coderabbitai[bot]", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]", type: "Bot" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai",
+        payload: {
+          action: "dismissed",
+          ...sameRepo,
+          sender: { login: "coderabbitai", type: "Bot" },
+          review: { user: { login: "coderabbitai", type: "Bot" } },
+        },
+      }).skipped,
+    ).toBe(true);
+  });
+
+  it("admits allowlisted workflow_run and attributed third-party check_run completions from self-bot actors", () => {
+    for (const botIdentity of ["github-actions[bot]", "dependabot[bot]"] as const) {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "workflow_run",
+          actor: botIdentity,
+          payload: {
+            repository: { full_name: "gordonpn/merge-verdict" },
+            sender: { login: botIdentity, type: "Bot" },
+            workflow_run: {
+              name: "ci",
+              head_repository: { full_name: "gordonpn/merge-verdict" },
+            },
+          },
+        }),
+      ).toEqual({ skipped: false, reason: null });
+
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "check_run",
+          actor: botIdentity,
+          payload: {
+            sender: { login: botIdentity, type: "Bot" },
+            check_run: {
+              name: "codecov/patch",
+              app: { slug: "codecov" },
+            },
+          },
+        }),
+      ).toEqual({ skipped: false, reason: null });
+    }
   });
 });
 
@@ -479,6 +1738,124 @@ describe("runAction end-to-end orchestration", () => {
       ...overrides,
     };
   }
+
+  it("evaluates the API PR head under pull_request_target even when GITHUB_SHA is the base", async () => {
+    const fixture = createPullRequestFixture({ isFork: true });
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const result = await runAction({
+      env: baseEnv({ GITHUB_EVENT_NAME: "pull_request_target", GITHUB_SHA: fixture.baseSha }),
+      collector: { collectPullRequest },
+      codeEvidenceSatisfied: true,
+    });
+    expect(result.headSha).toBe(fixture.headSha);
+    expect(result.snapshot?.headSha).toBe(fixture.headSha);
+    expect(result.snapshot?.baseSha).toBe(fixture.baseSha);
+    expect(collectPullRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ pullRequestNumber: 42 }),
+    );
+  });
+
+  it("refreshes a fork PR after a same-author collaborator comment without sender.author_association", async () => {
+    const action = "created";
+    const fixture = createPullRequestFixture({ isFork: true });
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action,
+        repository: { full_name: fixture.repository },
+        issue: {
+          number: fixture.pullRequestNumber,
+          pull_request: {
+            url: "https://api.github.com/repos/gordonpn/merge-verdict/pulls/42",
+            html_url: "https://github.com/gordonpn/merge-verdict/pull/42",
+          },
+        },
+        sender: {
+          login: "maintainer",
+          type: "User",
+        },
+        comment: {
+          user: { login: "maintainer", type: "User" },
+          author_association: "COLLABORATOR",
+        },
+      }),
+    );
+
+    const result = await runAction({
+      env: baseEnv({
+        GITHUB_EVENT_NAME: "issue_comment",
+        GITHUB_ACTOR: "maintainer",
+        GITHUB_SHA: fixture.baseSha,
+      }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
+
+    expect(result.verdict).toBe("PASS");
+    expect(result.headSha).toBe(fixture.headSha);
+    expect(result.snapshot?.baseSha).toBe(fixture.baseSha);
+    expect(collectPullRequest).toHaveBeenCalledWith({
+      owner: "gordonpn",
+      repo: "merge-verdict",
+      pullRequestNumber: fixture.pullRequestNumber,
+      configPath: ".github/merge-verdict.yml",
+    });
+    expect(checks.client.getHeadSha).toHaveBeenCalledWith({
+      owner: "gordonpn",
+      repo: "merge-verdict",
+      pullNumber: fixture.pullRequestNumber,
+    });
+    expect(checks.createCheckRun).toHaveBeenCalledWith(
+      expect.objectContaining({ headSha: fixture.headSha, conclusion: "success" }),
+    );
+  });
+
+  it("skips human edits to bot comments to prevent evidence alteration", async () => {
+    const fixture = createPullRequestFixture({ isFork: true });
+    const collectPullRequest = vi.fn().mockResolvedValue(fixture);
+    const checks = createChecksFixture();
+    writeFileSync(
+      eventFile,
+      JSON.stringify({
+        action: "edited",
+        repository: { full_name: fixture.repository },
+        issue: {
+          number: fixture.pullRequestNumber,
+          pull_request: {
+            url: "https://api.github.com/repos/gordonpn/merge-verdict/pulls/42",
+            html_url: "https://github.com/gordonpn/merge-verdict/pull/42",
+          },
+        },
+        sender: {
+          login: "maintainer",
+          type: "User",
+          author_association: "COLLABORATOR",
+        },
+        comment: {
+          user: { login: "github-actions[bot]" },
+          author_association: "COLLABORATOR",
+        },
+      }),
+    );
+
+    const result = await runAction({
+      env: baseEnv({
+        GITHUB_EVENT_NAME: "issue_comment",
+        GITHUB_ACTOR: "maintainer",
+        GITHUB_SHA: fixture.baseSha,
+      }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+    });
+
+    expect(result.skipped).toBe(true);
+    expect(result.verdict).toBe("SKIPPED_SELF_EVENT");
+    expect(collectPullRequest).not.toHaveBeenCalled();
+  });
 
   it.each(["neutral", "skipped"] as const)(
     "permits a protected policy's explicit %s check conclusion",
@@ -631,6 +2008,34 @@ describe("runAction end-to-end orchestration", () => {
       );
     },
   );
+
+  it("rejects publication and marks verdict STALE when head SHA drifts before publish", async () => {
+    const checks = createChecksFixture();
+    const fixture = createPullRequestFixture();
+    const driftedSha = "b".repeat(40);
+    const driftedFixture = createPullRequestFixture({ headSha: driftedSha });
+    const collector = {
+      collectPullRequest: vi
+        .fn()
+        .mockResolvedValueOnce(fixture)
+        .mockResolvedValueOnce(driftedFixture),
+    };
+    const result = await runAction({
+      env: baseEnv(),
+      collector,
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+      now: fixedNow,
+    });
+    expect(result.verdict).toBe("STALE");
+    expect(checks.createCheckRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        headSha: fixture.headSha,
+        status: "completed",
+        conclusion: "action_required",
+      }),
+    );
+  });
 
   it("revalidates immediately before publication and updates only the owned run on repeated execution", async () => {
     const checks = createChecksFixture();
@@ -1499,6 +2904,257 @@ describe("runAction end-to-end orchestration", () => {
         conclusion: "action_required",
       }),
     );
+  });
+
+  it("excludes owned check artifacts from snapshot checkRuns and fingerprint without masking external check drift", async () => {
+    const fixture = createPullRequestFixture();
+    const ownedCheck = (
+      name: string,
+      conclusion: string | null,
+      appSlug: string | null = null,
+    ) => ({
+      id: 90,
+      name,
+      status: conclusion === null ? ("in_progress" as const) : ("completed" as const),
+      conclusion,
+      commitSha: fixture.headSha,
+      detailsUrl: null,
+      appSlug,
+      output: { title: name, summary: null, text: null },
+      startedAt: "2026-11-14T12:00:00Z",
+      completedAt: conclusion === null ? null : "2026-11-14T12:01:00Z",
+    });
+
+    const initialWithOwned = createPullRequestFixture({
+      policyContent: [
+        "required_checks:",
+        "  - ci / test",
+        "approval:",
+        '  required_check: "Merge Verdict / policy"',
+      ].join("\n"),
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "success", "merge-verdict"),
+        ownedCheck("Merge Verdict / policy", null, "merge-verdict"),
+        ownedCheck("runner / merge-verdict", "failure", "github-actions"),
+      ],
+    });
+    const changedOwnedOnly = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "failure", "merge-verdict"),
+        ownedCheck("Merge Verdict / policy", "success", "merge-verdict"),
+        ownedCheck("runner / merge-verdict", "success", "github-actions"),
+      ],
+    });
+
+    const ownedOnlyResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi
+          .fn()
+          .mockResolvedValueOnce(initialWithOwned)
+          .mockResolvedValueOnce(changedOwnedOnly)
+          .mockResolvedValueOnce(changedOwnedOnly),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(ownedOnlyResult.verdict).toBe("PASS");
+    expect(Object.keys(ownedOnlyResult.snapshot?.checkRuns ?? {})).toEqual(["ci / test"]);
+
+    const mutatedExternal = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        {
+          id: 10,
+          name: "ci / test",
+          status: "completed",
+          conclusion: "failure",
+          commitSha: fixture.headSha,
+          detailsUrl: null,
+          output: { title: "ci / test", summary: "Failed", text: null },
+          startedAt: "2026-11-14T12:00:00Z",
+          completedAt: "2026-11-14T12:01:00Z",
+        },
+        ...initialWithOwned.checkRuns.slice(1),
+      ],
+    });
+    const externalDriftResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi
+          .fn()
+          .mockResolvedValueOnce(initialWithOwned)
+          .mockResolvedValueOnce(mutatedExternal),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(externalDriftResult.verdict).toBe("STALE");
+
+    const selfDependencyFixture = createPullRequestFixture({
+      policyContent: [
+        "required_checks:",
+        "  - merge-verdict",
+        "approval:",
+        "  required_check: merge-verdict",
+      ].join("\n"),
+      checkRuns: [...fixture.checkRuns, ownedCheck("merge-verdict", "success", "merge-verdict")],
+    });
+    const selfDependencyResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(selfDependencyFixture),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(selfDependencyResult.verdict).toBe("PENDING");
+    expect(selfDependencyResult.evaluation?.reasons).toContainEqual(
+      expect.objectContaining({
+        condition: 1,
+        outcome: "PENDING",
+        subject: "merge-verdict",
+      }),
+    );
+
+    const thirdPartyInitial = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "success", "third-party-ci"),
+        ownedCheck("Merge Verdict / policy", "success", "third-party-ci"),
+        ownedCheck("runner / merge-verdict", "success", "third-party-ci"),
+      ],
+    });
+    const thirdPartyIncludedResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(thirdPartyInitial),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(thirdPartyIncludedResult.verdict).toBe("PASS");
+    expect(Object.keys(thirdPartyIncludedResult.snapshot?.checkRuns ?? {})).toEqual(
+      expect.arrayContaining([
+        "ci / test",
+        "merge-verdict",
+        "Merge Verdict / policy",
+        "runner / merge-verdict",
+      ]),
+    );
+
+    const thirdPartyDrifted = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "failure", "third-party-ci"),
+        ownedCheck("Merge Verdict / policy", "success", "third-party-ci"),
+        ownedCheck("runner / merge-verdict", "success", "third-party-ci"),
+      ],
+    });
+    const thirdPartyDriftResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi
+          .fn()
+          .mockResolvedValueOnce(thirdPartyInitial)
+          .mockResolvedValueOnce(thirdPartyDrifted),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(thirdPartyDriftResult.verdict).toBe("STALE");
+
+    const thirdPartyRequiredFailFixture = createPullRequestFixture({
+      policyContent: [
+        "required_checks:",
+        "  - Merge Verdict / policy",
+        "approval:",
+        "  required_check: Merge Verdict / policy",
+      ].join("\n"),
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("Merge Verdict / policy", "failure", "third-party-ci"),
+      ],
+    });
+    const thirdPartyRequiredFailResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(thirdPartyRequiredFailFixture),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(thirdPartyRequiredFailResult.verdict).toBe("FAIL");
+
+    const githubActionsOwnedFixture = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "failure", "github-actions"),
+        ownedCheck("Merge Verdict / policy", null, "github-actions"),
+      ],
+    });
+    const githubActionsOwnedResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(githubActionsOwnedFixture),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(githubActionsOwnedResult.verdict).toBe("PASS");
+    expect(Object.keys(githubActionsOwnedResult.snapshot?.checkRuns ?? {})).toEqual(["ci / test"]);
+
+    const unattributedInitial = createPullRequestFixture({
+      policyContent: initialWithOwned.policyContent,
+      checkRuns: [
+        ...fixture.checkRuns,
+        ownedCheck("merge-verdict", "success", null),
+        ownedCheck("Merge Verdict / policy", "success", null),
+        ownedCheck("runner / merge-verdict", "success", null),
+      ],
+    });
+    const unattributedIncludedResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(unattributedInitial),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(unattributedIncludedResult.verdict).toBe("PASS");
+    expect(Object.keys(unattributedIncludedResult.snapshot?.checkRuns ?? {})).toEqual(
+      expect.arrayContaining([
+        "ci / test",
+        "merge-verdict",
+        "Merge Verdict / policy",
+        "runner / merge-verdict",
+      ]),
+    );
+
+    const unattributedRequiredFailFixture = createPullRequestFixture({
+      policyContent: [
+        "required_checks:",
+        "  - Merge Verdict / policy",
+        "approval:",
+        "  required_check: Merge Verdict / policy",
+      ].join("\n"),
+      checkRuns: [...fixture.checkRuns, ownedCheck("Merge Verdict / policy", "failure", null)],
+    });
+    const unattributedRequiredFailResult = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(unattributedRequiredFailFixture),
+      },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(unattributedRequiredFailResult.verdict).toBe("FAIL");
   });
 
   it("applies authorized head-SHA maintainer waivers end to end and rejects stale or unprivileged waivers", async () => {
