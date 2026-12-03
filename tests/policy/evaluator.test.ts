@@ -178,6 +178,40 @@ describe("evaluatePolicy decision matrix", () => {
       expect(result.appliedWaivers).toEqual([waiver]);
     },
   );
+
+  it("lets one waived stale member satisfy a group quorum", () => {
+    const value = input();
+    const sha = "a".repeat(40);
+    value.snapshot.headSha = sha;
+    value.finalSnapshot.headSha = sha;
+    check(value).commitSha = sha;
+    value.config.requiredReviewers = [];
+    value.config.requiredReviewerGroups = [
+      { name: "pair", reviewers: ["reviewer"], minCompleted: 1 },
+    ];
+    const original = reviewer(value);
+    original.status = "COMPLETED";
+    original.isFresh = false;
+    original.evaluatedCommitSha = "older";
+    original.verdict = "APPROVE";
+    const waiver: MaintainerWaiver = {
+      targetType: "reviewer",
+      targetId: "reviewer",
+      headSha: sha,
+      actor: "owner",
+      authorAssociation: "OWNER",
+      reason: "Accepted stale evidence",
+      commentId: 902,
+      createdAt: "2026-11-11T00:00:00Z",
+    };
+
+    const result = evaluatePolicy({ ...value, waivers: [waiver] });
+
+    expect(result.verdict).toBe("PASS");
+    expect(result.reasons).toEqual([]);
+    expect(result.appliedWaivers).toEqual([waiver]);
+  });
+
   it("reevaluates a timeout deadline with unchanged evidence fingerprints", () => {
     const value = input();
     value.config.allowAdvisoryExemptions = true;
