@@ -330,16 +330,10 @@ function stripColumns(line: string, columns: number): string {
   let seen = 0;
   let index = 0;
   for (const ch of line) {
-    if (seen >= columns) {
-      break;
-    }
-    if (ch !== " " && ch !== "\t") {
+    if (seen >= columns || (ch !== " " && ch !== "\t")) {
       break;
     }
     const width = ch === "\t" ? 4 - (seen % 4) : 1;
-    if (seen + width > columns) {
-      break;
-    }
     seen += width;
     index += ch.length;
   }
