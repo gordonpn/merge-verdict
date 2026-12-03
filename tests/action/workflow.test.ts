@@ -197,6 +197,7 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).toContain("github.event.review.user.login == github.event.sender.login");
     const allowedReviewerBotsJson = JSON.stringify([...ALLOWED_REVIEWER_BOTS]);
     expect(evaluateIf).toContain("github.event.action != 'dismissed'");
+    expect(evaluateIf).toContain("github.event.review.user.type == 'Bot'");
     expect(evaluateIf).toContain(
       `contains(fromJSON('${allowedReviewerBotsJson}'), github.event.review.user.login)`,
     );

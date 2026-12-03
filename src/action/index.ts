@@ -384,10 +384,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       };
     }
     // Only registered automated reviewers are permitted to trigger verification so unlisted bots cannot cause re-evaluations.
-    const isBot =
-      isBotLogin(reviewLogin) ||
-      reviewUserType === "bot" ||
-      ALLOWED_REVIEWER_BOTS.has(reviewLogin.toLowerCase());
+    const isBot = isBotLogin(reviewLogin) || reviewUserType === "bot";
     if (isBot && !ALLOWED_REVIEWER_BOTS.has(reviewLogin.toLowerCase())) {
       return {
         skipped: true,

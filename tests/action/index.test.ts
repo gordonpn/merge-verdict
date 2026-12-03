@@ -1607,25 +1607,41 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     ).toEqual({ skipped: false, reason: null });
   });
 
-  it("admits bare allowlisted reviewer logins on same-repo submitted reviews and rejects bot dismissals", () => {
+  it("admits bare allowlisted reviewer logins only when marked Bot and enforces collaborator rules on User accounts", () => {
     const sameRepo = {
       repository: { full_name: "gordonpn/merge-verdict" },
       pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
     };
 
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai",
+        payload: {
+          action: "submitted",
+          ...sameRepo,
+          sender: { login: "coderabbitai", type: "Bot" },
+          review: { user: { login: "coderabbitai", type: "Bot" } },
+        },
+      }),
+    ).toEqual({ skipped: false, reason: null });
+
     for (const userType of ["User", undefined] as const) {
-      expect(
-        isSelfTriggeredEvent({
-          eventName: "pull_request_review",
-          actor: "coderabbitai",
-          payload: {
-            action: "submitted",
-            ...sameRepo,
-            sender: { login: "coderabbitai", ...(userType ? { type: userType } : {}) },
-            review: { user: { login: "coderabbitai", ...(userType ? { type: userType } : {}) } },
+      const nonCollaboratorBareUser = isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai",
+        payload: {
+          action: "submitted",
+          ...sameRepo,
+          sender: { login: "coderabbitai", type: "User" },
+          review: {
+            author_association: "NONE",
+            user: { login: "coderabbitai", ...(userType ? { type: userType } : {}) },
           },
-        }),
-      ).toEqual({ skipped: false, reason: null });
+        },
+      });
+      expect(nonCollaboratorBareUser.skipped).toBe(true);
+      expect(nonCollaboratorBareUser.reason).toContain("non-collaborator");
     }
 
     expect(
