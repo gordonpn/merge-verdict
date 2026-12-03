@@ -36,7 +36,8 @@ see the [approval provider contract](docs/approval-providers.md).
 - Detects unresolved review threads and outstanding `CHANGES_REQUESTED` decisions.
 - Identifies stale reviewer findings that evaluate older commits rather than the PR head.
 - Detects rate-limited, incomplete, or skipped reviewer runs.
-- Supports distinct reviewer quorums within each configured fallback pool; see the [policy contract](docs/verification-policy.md#102-fallback-reviewer-groups).
+- Supports bounded exemptions for long-window quota lockouts; see the [policy contract](docs/verification-policy.md#102-long-window-rate-limits).
+- Supports distinct reviewer quorums within each configured fallback pool; see the [policy contract](docs/verification-policy.md#103-fallback-reviewer-groups).
 - Enforces state freshness to prevent race conditions during review updates.
 - Separates the verification verdict (`PASS`) from approval emission and branch-protection recognition across configurable approval providers (`github_copilot`, `github_app`, `none`).
 

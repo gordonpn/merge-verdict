@@ -1447,4 +1447,89 @@ describe("rate-limit timeout exemptions", () => {
       ["REVIEWER_EXECUTION_FAILED", "deepseek-review"],
     ]);
   });
+
+  it("short-circuits long-window rate limits earlier than burst rate limits when configured", () => {
+    const immediate = input();
+    immediate.config.allowAdvisoryExemptions = true;
+    immediate.config.rateLimitTimeoutMinutes = 30;
+    immediate.config.longWindowRateLimitTimeoutMinutes = 0;
+    immediate.snapshot.capturedAt = "2026-11-11T00:00:00Z";
+    reviewer(immediate).status = "RATE_LIMITED";
+    reviewer(immediate).isFresh = false;
+    reviewer(immediate).verdict = "NONE";
+    reviewer(immediate).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(immediate).rateLimitWindow = "long_window";
+
+    expect(evaluatePolicy(immediate)).toMatchObject({
+      verdict: "PASS",
+      exemptedReviewerIds: ["reviewer"],
+    });
+
+    // Future rateLimitedAt still fails closed even with immediate long-window timeout = 0.
+    const futureLongWindow = input();
+    futureLongWindow.config.allowAdvisoryExemptions = true;
+    futureLongWindow.config.rateLimitTimeoutMinutes = 30;
+    futureLongWindow.config.longWindowRateLimitTimeoutMinutes = 0;
+    futureLongWindow.snapshot.capturedAt = "2026-11-11T00:00:00Z";
+    reviewer(futureLongWindow).status = "RATE_LIMITED";
+    reviewer(futureLongWindow).isFresh = false;
+    reviewer(futureLongWindow).verdict = "NONE";
+    reviewer(futureLongWindow).rateLimitedAt = "2026-11-11T00:01:00Z";
+    reviewer(futureLongWindow).rateLimitWindow = "long_window";
+    expect(evaluatePolicy(futureLongWindow).verdict).toBe("PENDING");
+
+    // Burst window continues waiting for full rateLimitTimeoutMinutes.
+    const burst = input();
+    burst.config.allowAdvisoryExemptions = true;
+    burst.config.rateLimitTimeoutMinutes = 30;
+    burst.config.longWindowRateLimitTimeoutMinutes = 0;
+    burst.snapshot.capturedAt = "2026-11-11T00:15:00Z";
+    reviewer(burst).status = "RATE_LIMITED";
+    reviewer(burst).isFresh = false;
+    reviewer(burst).verdict = "NONE";
+    reviewer(burst).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(burst).rateLimitWindow = "burst";
+    expect(evaluatePolicy(burst).verdict).toBe("PENDING");
+
+    // Shorter positive longWindowRateLimitTimeoutMinutes enforces its own boundary.
+    const partialWindow = input();
+    partialWindow.config.allowAdvisoryExemptions = true;
+    partialWindow.config.rateLimitTimeoutMinutes = 30;
+    partialWindow.config.longWindowRateLimitTimeoutMinutes = 5;
+    reviewer(partialWindow).status = "RATE_LIMITED";
+    reviewer(partialWindow).isFresh = false;
+    reviewer(partialWindow).verdict = "NONE";
+    reviewer(partialWindow).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(partialWindow).rateLimitWindow = "long_window";
+    partialWindow.snapshot.capturedAt = "2026-11-11T00:04:59Z";
+    expect(evaluatePolicy(partialWindow).verdict).toBe("PENDING");
+    partialWindow.snapshot.capturedAt = "2026-11-11T00:05:00Z";
+    expect(evaluatePolicy(partialWindow).verdict).toBe("PASS");
+
+    // Active CHANGES_REQUESTED never exempts even under long_window = 0.
+    const changesRequested = input();
+    changesRequested.config.allowAdvisoryExemptions = true;
+    changesRequested.config.rateLimitTimeoutMinutes = 30;
+    changesRequested.config.longWindowRateLimitTimeoutMinutes = 0;
+    changesRequested.snapshot.capturedAt = "2026-11-11T00:00:00Z";
+    reviewer(changesRequested).status = "RATE_LIMITED";
+    reviewer(changesRequested).isFresh = false;
+    reviewer(changesRequested).verdict = "CHANGES_REQUESTED";
+    reviewer(changesRequested).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(changesRequested).rateLimitWindow = "long_window";
+    expect(evaluatePolicy(changesRequested).verdict).toBe("FAIL");
+
+    // Fails closed if unvalidated caller config sets negative longWindowRateLimitTimeoutMinutes.
+    const negativeTimeout = input();
+    negativeTimeout.config.allowAdvisoryExemptions = true;
+    negativeTimeout.config.rateLimitTimeoutMinutes = 30;
+    negativeTimeout.config.longWindowRateLimitTimeoutMinutes = -1;
+    negativeTimeout.snapshot.capturedAt = "2026-11-11T02:00:00Z";
+    reviewer(negativeTimeout).status = "RATE_LIMITED";
+    reviewer(negativeTimeout).isFresh = false;
+    reviewer(negativeTimeout).verdict = "NONE";
+    reviewer(negativeTimeout).rateLimitedAt = "2026-11-11T00:00:00Z";
+    reviewer(negativeTimeout).rateLimitWindow = "long_window";
+    expect(evaluatePolicy(negativeTimeout).verdict).toBe("PENDING");
+  });
 });

@@ -276,6 +276,7 @@ const CanonicalMergeVerdictConfigSchema = z
     permittedCheckConclusions: PermittedCheckConclusionsSchema.optional(),
     allowAdvisoryExemptions: z.boolean().default(false),
     rateLimitTimeoutMinutes: z.number().int().positive().default(30),
+    longWindowRateLimitTimeoutMinutes: z.number().int().nonnegative().optional(),
     semanticVerification: SemanticVerificationConfigSchema.default({
       enabled: false,
       maxTokensPerRun: 4000,
@@ -307,6 +308,16 @@ const CanonicalMergeVerdictConfigSchema = z
         });
       }
       groupNames.add(normalized);
+    }
+    if (
+      config.longWindowRateLimitTimeoutMinutes !== undefined &&
+      config.longWindowRateLimitTimeoutMinutes > config.rateLimitTimeoutMinutes
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["longWindowRateLimitTimeoutMinutes"],
+        message: "longWindowRateLimitTimeoutMinutes cannot exceed rateLimitTimeoutMinutes.",
+      });
     }
   });
 

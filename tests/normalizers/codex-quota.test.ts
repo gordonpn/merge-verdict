@@ -36,6 +36,24 @@ function comment(
 }
 
 describe("Codex quota provenance", () => {
+  it("dates persistent quota evidence from its latest update", () => {
+    const updatedAt = "2026-11-18T17:49:37Z";
+    const result = normalizeCodexReviewer({
+      headSha,
+      conversationComments: [comment(quotaState, { updatedAt })],
+    });
+
+    expect(result.rateLimitedAt).toBe(updatedAt);
+  });
+
+  it("does not fall back to an old creation time when an update timestamp is invalid", () => {
+    const result = normalizeCodexReviewer({
+      headSha,
+      conversationComments: [comment(quotaState, { updatedAt: "invalid" })],
+    });
+
+    expect(result.rateLimitedAt).toBeUndefined();
+  });
   it.each([true, false])(
     "preserves inline finding resolution %s during quota exhaustion",
     (isResolved) => {
@@ -83,6 +101,8 @@ describe("Codex quota provenance", () => {
       verdict: "NONE",
       isFresh: true,
       evaluatedCommitSha: headSha,
+      rateLimitedAt: "2026-11-17T17:49:37Z",
+      rateLimitWindow: "long_window",
       findings: [],
     });
   });
@@ -134,6 +154,8 @@ describe("Codex quota provenance", () => {
 
     expect(result.status).toBe("STALE");
     expect(result.isFresh).toBe(false);
+    expect(result.rateLimitedAt).toBeUndefined();
+    expect(result.rateLimitWindow).toBeUndefined();
   });
 
   it.each([

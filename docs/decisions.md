@@ -10,6 +10,14 @@ This document records non-obvious engineering and implementation decisions made 
 - Evidence: Regression tests reproduce double-counted waiver passes, overlapping pool ordering, minimal exemption consumption, and unrecoverable `FAILED` precedence.
 - Origin: [Fallback reviewer groups](https://github.com/gordonpn/merge-verdict/issues/206).
 
+## 2026-12-02: Pair quota evidence and distinguish long-window rate limits
+
+- Decision: Prefer eligible quota comments over generic check text and pair the selected artifact with its own timestamp, retaining current-head check provenance. Classify generic usage-limit and budget prose conservatively as `burst` and honor explicit short retries. Allow a bounded `long_window_rate_limit_timeout_minutes` override when `rateLimitWindow` is `long_window`.
+- Rationale: Mixing a newer diagnostic with an older timestamp could shorten the configured wait, while generic budget wording could misclassify a short cooldown as an immediate quota lockout.
+- Rejected alternatives: Combining timestamps from separate artifacts or silently reducing timeout defaults weakens the evidence boundary.
+- Evidence: Regression tests reproduce edited persistent timestamps, ignored newer quota comments, non-head Codex timestamps, and short-retry classification. Coverage checks retain existing thresholds.
+- Origin: [Long-window rate-limit timeouts](https://github.com/gordonpn/merge-verdict/issues/206).
+
 ## 2026-11-30: Bound large comment histories and update the trusted publisher pin
 
 - Decision: Keep the comment-list subprocess buffer at 32 MiB and update the workflow's immutable publisher checkout to the committed buffer fix. Responses above that bound fail before the publisher's separate comment or provenance creation; upstream may already have posted its persistent review.
