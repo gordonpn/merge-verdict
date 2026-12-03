@@ -8,19 +8,22 @@ const LONG_WINDOW_RATE_LIMIT_PATTERNS = [
   /\bcodex\s+usage limits?\b/i,
   /\bfor the last \d+ days?\b/i,
   /\b(?:daily|weekly|monthly|billing)\s+(?:review\s+)?(?:limit|quota|budget|cycle|period)\b/i,
-  /\b(?:in|for|after|wait)\s+(?:about\s+)?(?:[2-9]|\d{2,})\s+hours?\b/i,
-  /\b(?:in|for|after|wait)\s+(?:about\s+)?\d+\s+(?:days?|weeks?|months?)\b/i,
+  /\b(?:in|for|after|wait)\s+(?:about\s+)?(?:[2-9]|\d{2,})(?:\.\d+)?\s+hours?\b/i,
+  /\b(?:in|for|after|wait)\s+(?:about\s+)?(?:[1-9]\d*(?:\.\d+)?|0\.[1-9]\d*)\s+(?:days?|weeks?|months?)\b/i,
   /\bfree limit to reset\b/i,
 ];
 
 /** Classifies rate-limit text as a short burst cooldown or a multi-hour/multi-day quota lockout. */
 export function classifyRateLimitWindow(text: string): RateLimitWindow {
   const retry = text.match(
-    /\b(?:retry|try again|resets?|wait)\s+(?:in|after|for)\s+(\d+(?:\.\d+)?)\s+(seconds?|minutes?|hours?)\b/i,
+    /\b(?:(?:retry|try again|resets?)\s+(?:in|after|for)|wait(?:\s+(?:in|after|for))?)\s+(?:about\s+)?(\d+(?:\.\d+)?)\s+(seconds?|minutes?|hours?|days?|weeks?|months?)\b/i,
   );
   if (retry) {
     const amount = Number(retry[1]);
     const unit = retry[2]?.toLowerCase();
+    if (unit?.startsWith("day") || unit?.startsWith("week") || unit?.startsWith("month")) {
+      return amount > 0 ? "long_window" : "burst";
+    }
     if (unit?.startsWith("hour")) return amount >= 2 ? "long_window" : "burst";
     if (unit?.startsWith("second")) return amount >= 7200 ? "long_window" : "burst";
     return amount >= 120 ? "long_window" : "burst";

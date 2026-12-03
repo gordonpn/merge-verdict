@@ -274,7 +274,7 @@ export function normalizeSourceryReviewer(input: NormalizerInput): ReviewerExecu
     evaluatedCommitSha,
     isFresh,
     verdict,
-    ...(rateLimitedAt ? { rateLimitedAt } : {}),
+    ...(status === "RATE_LIMITED" && rateLimitedAt ? { rateLimitedAt } : {}),
     ...(status === "RATE_LIMITED" && rateLimitWindow ? { rateLimitWindow } : {}),
     summary: checkRun?.output.summary ?? undefined,
     findings,
