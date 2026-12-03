@@ -36,6 +36,11 @@ describe("rate-limit window classification", () => {
     ["Wait 2.5 hours", "long_window"],
     ["Resets in 1.5 days", "long_window"],
     ["Review again in 2.5 hours", "long_window"],
+    ["Retry in 0.0625 days. Wait for the free limit to reset.", "burst"],
+    ["Retry in 0.1 days", "long_window"],
+    ["Retry in 0.01 weeks", "burst"],
+    ["Retry in 0.02 weeks", "long_window"],
+    ["Wait 1 month", "long_window"],
   ] as const)("classifies %s as %s", (text, window) => {
     expect(classifyRateLimitWindow(text)).toBe(window);
   });

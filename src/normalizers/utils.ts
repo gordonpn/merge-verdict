@@ -13,6 +13,15 @@ const LONG_WINDOW_RATE_LIMIT_PATTERNS = [
   /\bfree limit to reset\b/i,
 ];
 
+function secondsForRateLimitUnit(unit: string): number {
+  if (unit.startsWith("month")) return 2_592_000;
+  if (unit.startsWith("week")) return 604_800;
+  if (unit.startsWith("day")) return 86_400;
+  if (unit.startsWith("hour")) return 3_600;
+  if (unit.startsWith("second")) return 1;
+  return 60;
+}
+
 /** Classifies rate-limit text as a short burst cooldown or a multi-hour/multi-day quota lockout. */
 export function classifyRateLimitWindow(text: string): RateLimitWindow {
   const retry = text.match(
@@ -20,13 +29,8 @@ export function classifyRateLimitWindow(text: string): RateLimitWindow {
   );
   if (retry) {
     const amount = Number(retry[1]);
-    const unit = retry[2]?.toLowerCase();
-    if (unit?.startsWith("day") || unit?.startsWith("week") || unit?.startsWith("month")) {
-      return amount > 0 ? "long_window" : "burst";
-    }
-    if (unit?.startsWith("hour")) return amount >= 2 ? "long_window" : "burst";
-    if (unit?.startsWith("second")) return amount >= 7200 ? "long_window" : "burst";
-    return amount >= 120 ? "long_window" : "burst";
+    const unit = retry[2]?.toLowerCase() ?? "minute";
+    return amount * secondsForRateLimitUnit(unit) >= 7_200 ? "long_window" : "burst";
   }
   return LONG_WINDOW_RATE_LIMIT_PATTERNS.some((pattern) =>
     new RegExp(pattern.source, pattern.flags).test(text),
