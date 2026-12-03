@@ -25,7 +25,7 @@ function secondsForRateLimitUnit(unit: string): number {
 /** Classifies rate-limit text as a short burst cooldown or a multi-hour/multi-day quota lockout. */
 export function classifyRateLimitWindow(text: string): RateLimitWindow {
   const retry = text.match(
-    /\b(?:(?:retry|try again|resets?)\s+(?:in|after|for)|wait(?:\s+(?:in|after|for))?)\s+(?:about\s+)?(\d+(?:\.\d+)?)\s+(seconds?|minutes?|hours?|days?|weeks?|months?)\b/i,
+    /\b(?:(?:retry|try again|resets?|request another review)\s+(?:in|after|for)|wait(?:\s+(?:in|after|for))?)\s+(?:about\s+)?(\d+(?:\.\d+)?)\s+(seconds?|minutes?|hours?|days?|weeks?|months?)\b/i,
   );
   if (retry) {
     const amount = Number(retry[1]);
