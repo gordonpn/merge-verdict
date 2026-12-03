@@ -384,7 +384,10 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
       };
     }
     // Only registered automated reviewers are permitted to trigger verification so unlisted bots cannot cause re-evaluations.
-    const isBot = isBotLogin(reviewLogin) || reviewUserType === "bot";
+    const isBot =
+      isBotLogin(reviewLogin) ||
+      reviewUserType === "bot" ||
+      ALLOWED_REVIEWER_BOTS.has(reviewLogin.toLowerCase());
     if (isBot && !ALLOWED_REVIEWER_BOTS.has(reviewLogin.toLowerCase())) {
       return {
         skipped: true,
@@ -517,14 +520,15 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
     }
   }
 
-  if (isSelfBotLogin(actor)) {
+  const isCompletionEvent = eventName === "workflow_run" || eventName === "check_run";
+  if (!isCompletionEvent && isSelfBotLogin(actor)) {
     return {
       skipped: true,
       reason: `Ignored event triggered by bot actor "${actor}".`,
     };
   }
 
-  if (eventName !== "workflow_dispatch") {
+  if (!isCompletionEvent && eventName !== "workflow_dispatch") {
     const senderLogin = getNestedString(payload, "sender", "login");
     if (isSelfBotLogin(senderLogin)) {
       return {

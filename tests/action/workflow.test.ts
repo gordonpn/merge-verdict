@@ -61,7 +61,7 @@ describe("automatic verdict workflow routing", () => {
     expect(configuredWorkflows.length).toBeGreaterThan(0);
     for (const name of configuredWorkflows) {
       // Default setup is registered as CodeQL; this does not prove dynamic completion delivery.
-      // The inactive advanced YAML is named codeql.
+      // The inactive advanced YAML is named CodeQL.
       expect([...producerNames, "CodeQL"]).toContain(name);
     }
     expect(configuredWorkflows).not.toContain(workflow.name);
@@ -195,8 +195,16 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).toContain("github.event.sender.type == 'User'");
     expect(evaluateIf).toContain("!endsWith(github.event.sender.login, '[bot]')");
     expect(evaluateIf).toContain("github.event.review.user.login == github.event.sender.login");
+    const allowedReviewerBotsJson = JSON.stringify([...ALLOWED_REVIEWER_BOTS]);
+    expect(evaluateIf).toContain("github.event.action != 'dismissed'");
     expect(evaluateIf).toContain(
-      `contains(fromJSON('${JSON.stringify([...ALLOWED_REVIEWER_BOTS])}'), github.event.review.user.login)`,
+      `contains(fromJSON('${allowedReviewerBotsJson}'), github.event.review.user.login)`,
+    );
+    expect(evaluateIf).toContain(
+      `(!endsWith(github.actor, '[bot]') || contains(fromJSON('${allowedReviewerBotsJson}'), github.actor))`,
+    );
+    expect(evaluateIf).toContain(
+      `(github.event.sender.type != 'Bot' || contains(fromJSON('${allowedReviewerBotsJson}'), github.event.sender.login))`,
     );
     expect(evaluateIf).toContain("!endsWith(github.event.review.user.login, '[bot]')");
     expect(evaluateIf).toContain(

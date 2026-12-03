@@ -1606,6 +1606,87 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       }),
     ).toEqual({ skipped: false, reason: null });
   });
+
+  it("admits bare allowlisted reviewer logins on same-repo submitted reviews and rejects bot dismissals", () => {
+    const sameRepo = {
+      repository: { full_name: "gordonpn/merge-verdict" },
+      pull_request: { head: { repo: { full_name: "gordonpn/merge-verdict" } } },
+    };
+
+    for (const userType of ["User", undefined] as const) {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "pull_request_review",
+          actor: "coderabbitai",
+          payload: {
+            action: "submitted",
+            ...sameRepo,
+            sender: { login: "coderabbitai", ...(userType ? { type: userType } : {}) },
+            review: { user: { login: "coderabbitai", ...(userType ? { type: userType } : {}) } },
+          },
+        }),
+      ).toEqual({ skipped: false, reason: null });
+    }
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai[bot]",
+        payload: {
+          action: "dismissed",
+          ...sameRepo,
+          sender: { login: "coderabbitai[bot]", type: "Bot" },
+          review: { user: { login: "coderabbitai[bot]", type: "Bot" } },
+        },
+      }).skipped,
+    ).toBe(true);
+
+    expect(
+      isSelfTriggeredEvent({
+        eventName: "pull_request_review",
+        actor: "coderabbitai",
+        payload: {
+          action: "dismissed",
+          ...sameRepo,
+          sender: { login: "coderabbitai", type: "Bot" },
+          review: { user: { login: "coderabbitai", type: "Bot" } },
+        },
+      }).skipped,
+    ).toBe(true);
+  });
+
+  it("admits allowlisted workflow_run and attributed third-party check_run completions from self-bot actors", () => {
+    for (const botIdentity of ["github-actions[bot]", "dependabot[bot]"] as const) {
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "workflow_run",
+          actor: botIdentity,
+          payload: {
+            repository: { full_name: "gordonpn/merge-verdict" },
+            sender: { login: botIdentity, type: "Bot" },
+            workflow_run: {
+              name: "ci",
+              head_repository: { full_name: "gordonpn/merge-verdict" },
+            },
+          },
+        }),
+      ).toEqual({ skipped: false, reason: null });
+
+      expect(
+        isSelfTriggeredEvent({
+          eventName: "check_run",
+          actor: botIdentity,
+          payload: {
+            sender: { login: botIdentity, type: "Bot" },
+            check_run: {
+              name: "codecov/patch",
+              app: { slug: "codecov" },
+            },
+          },
+        }),
+      ).toEqual({ skipped: false, reason: null });
+    }
+  });
 });
 
 describe("runAction end-to-end orchestration", () => {

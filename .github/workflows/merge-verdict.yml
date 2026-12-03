@@ -57,7 +57,10 @@ jobs:
         github.event.sender.type == 'User' &&
         !endsWith(github.actor, '[bot]') &&
         !endsWith(github.event.sender.login, '[bot]')) ||
-       contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.event.review.user.login) ||
+       (github.event.action != 'dismissed' &&
+        contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.event.review.user.login) &&
+        (!endsWith(github.actor, '[bot]') || contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.actor)) &&
+        (github.event.sender.type != 'Bot' || contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.event.sender.login))) ||
        (github.event.review.user.type == 'User' &&
         github.event.sender.type == 'User' &&
         !endsWith(github.event.review.user.login, '[bot]') &&
