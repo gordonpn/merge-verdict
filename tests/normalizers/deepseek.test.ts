@@ -1972,6 +1972,100 @@ None.`,
     );
   });
 
+  it("keeps a deeply indented fence marker inside the parent and retains the next finding", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- LOW: Parent",
+      "  ```markdown",
+      "      ```",
+      "  ### 9. HIGH: Example only",
+      "  ```",
+      "- HIGH: Real finding",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [{ ...makeNestedBulletReview("REQUEST CHANGES"), body, bodyDigest: "deep-fence" }],
+    });
+
+    expect(result.findings.map((finding) => finding.title)).toEqual([
+      "LOW: Parent",
+      "HIGH: Real finding",
+    ]);
+    expect(result.findings.map((finding) => [finding.severity, finding.isBlocking])).toEqual([
+      ["LOW", false],
+      ["HIGH", true],
+    ]);
+    expect(result.findings[0]?.description).toContain("### 9. HIGH: Example only");
+    expect(result.findings[0]?.description).toContain("      ```");
+  });
+
+  it("ends an unclosed bullet fence at the next sibling finding", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- LOW: Context",
+      "    ```text",
+      "    Evidence without a closing marker.",
+      "- HIGH: Real finding",
+      "",
+      "## Unverified Assumptions",
+      "",
+      "- This assumption stays outside material findings.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        { ...makeNestedBulletReview("REQUEST CHANGES"), body, bodyDigest: "unclosed-bullet-fence" },
+      ],
+    });
+
+    expect(
+      result.findings.map((finding) => [finding.title, finding.severity, finding.isBlocking]),
+    ).toEqual([
+      ["LOW: Context", "LOW", false],
+      ["HIGH: Real finding", "HIGH", true],
+    ]);
+    expect(result.findings[0]?.description).toContain("Evidence without a closing marker.");
+    expect(result.findings[1]?.description).toBe("HIGH: Real finding");
+  });
+
+  it("keeps an indented heading attached to the owning bullet", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- First finding",
+      "  ## Looks like a subheading, actually continuation",
+      "  More continuation prose",
+      "- HIGH: Second finding",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        { ...makeNestedBulletReview("REQUEST CHANGES"), body, bodyDigest: "indented-heading" },
+      ],
+    });
+
+    expect(result.findings.map((finding) => finding.title)).toEqual([
+      "First finding",
+      "HIGH: Second finding",
+    ]);
+    expect(result.findings[0]?.description).toContain(
+      "## Looks like a subheading, actually continuation",
+    );
+    expect(result.findings[0]?.description).toContain("More continuation prose");
+    expect(result.findings[1]?.isBlocking).toBe(true);
+  });
+
   it("ignores empty bullets, dividers, pre-bullet fences, and stops attaching after unindented prose", () => {
     const body = [
       "## Verdict: REQUEST CHANGES",

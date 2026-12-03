@@ -290,8 +290,19 @@ function extractVerdict(body: string): VerdictExtraction {
 interface FenceState {
   char: "`" | "~";
   length: number;
-  indented: boolean;
+  /** Bullet marker column when this fence belongs to a list item. Null for a top-level fence. */
+  ownerIndent: number | null;
+  /** List-content column used to bound a bullet-owned fence. Null for a top-level fence. */
+  contentColumn: number | null;
 }
+
+interface BulletOwner {
+  indent: number;
+  contentColumn: number;
+}
+
+const FENCE_MARKER_OPEN = /^(`{3,}|~{3,})(.*)$/;
+const FENCE_MARKER_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 
 function measureIndent(line: string): number {
   let indent = 0;
@@ -307,13 +318,81 @@ function measureIndent(line: string): number {
   return indent;
 }
 
+function columnWidth(text: string): number {
+  let column = 0;
+  for (const ch of text) {
+    column += ch === "\t" ? 4 - (column % 4) : 1;
+  }
+  return column;
+}
+
+function stripColumns(line: string, columns: number): string {
+  let seen = 0;
+  let index = 0;
+  for (const ch of line) {
+    if (seen >= columns) {
+      break;
+    }
+    if (ch !== " " && ch !== "\t") {
+      break;
+    }
+    const width = ch === "\t" ? 4 - (seen % 4) : 1;
+    if (seen + width > columns) {
+      break;
+    }
+    seen += width;
+    index += ch.length;
+  }
+  return line.slice(index);
+}
+
+function ownedFenceMatch(
+  line: string,
+  contentColumn: number,
+  closing: boolean,
+): RegExpExecArray | null {
+  const indent = measureIndent(line);
+  // A fence inside a list item may be indented at most three columns past the item content.
+  if (indent < contentColumn || indent > contentColumn + 3) {
+    return null;
+  }
+  const rest = stripColumns(line, indent);
+  return (closing ? FENCE_MARKER_CLOSE : FENCE_MARKER_OPEN).exec(rest);
+}
+
+function fenceFromMarker(
+  marker: string,
+  info: string,
+  owner: BulletOwner | null,
+): FenceState | null {
+  const char = marker[0] === "`" ? "`" : "~";
+  // CommonMark forbids backticks in the info string of a backtick fence.
+  if (char === "`" && info.includes("`")) {
+    return null;
+  }
+  return {
+    char,
+    length: marker.length,
+    ownerIndent: owner?.indent ?? null,
+    contentColumn: owner?.contentColumn ?? null,
+  };
+}
+
 function nextFenceState(
   line: string,
   current: FenceState | null,
-  allowIndented = false,
+  owner: BulletOwner | null = null,
 ): FenceState | null {
   if (current) {
-    const closeMatch = FENCE_CLOSING.exec(current.indented ? line.trimStart() : line);
+    if (current.contentColumn !== null) {
+      const closeMatch = ownedFenceMatch(line, current.contentColumn, true);
+      const marker = closeMatch?.[1];
+      if (marker && marker[0] === current.char && marker.length >= current.length) {
+        return null;
+      }
+      return current;
+    }
+    const closeMatch = FENCE_CLOSING.exec(line);
     const marker = closeMatch?.[1];
     if (marker && marker[0] === current.char && marker.length >= current.length) {
       return null;
@@ -321,18 +400,27 @@ function nextFenceState(
     return current;
   }
 
-  const openMatch = FENCE_OPENING.exec(allowIndented ? line.trimStart() : line);
+  if (owner) {
+    const openMatch = ownedFenceMatch(line, owner.contentColumn, false);
+    const marker = openMatch?.[1];
+    if (!marker) {
+      return null;
+    }
+    return fenceFromMarker(marker, openMatch[2] ?? "", owner);
+  }
+
+  const openMatch = FENCE_OPENING.exec(line);
   const marker = openMatch?.[1];
   if (!marker) {
     return null;
   }
-  const char = marker[0] === "`" ? "`" : "~";
-  const info = openMatch[2] ?? "";
-  // CommonMark forbids backticks in the info string of a backtick fence.
-  if (char === "`" && info.includes("`")) {
-    return null;
-  }
-  return { char, length: marker.length, indented: allowIndented };
+  return fenceFromMarker(marker, openMatch[2] ?? "", null);
+}
+
+function bulletFenceEnded(line: string, fence: FenceState): boolean {
+  return (
+    fence.ownerIndent !== null && line.trim().length > 0 && measureIndent(line) <= fence.ownerIndent
+  );
 }
 
 function trimBlankLines(lines: readonly string[]): string[] {
@@ -349,18 +437,22 @@ function trimBlankLines(lines: readonly string[]): string[] {
 
 interface ParsedBullet {
   indent: number;
+  contentColumn: number;
   text: string;
 }
 
 function parseBulletLine(line: string): ParsedBullet | null {
   const trimmed = line.trim();
   const indent = measureIndent(line);
+  const rest = stripColumns(line, indent);
+  const marker = /^(?:[-*•]|\d{1,3}\.)[ \t]+/.exec(rest);
+  const contentColumn = indent + (marker ? columnWidth(marker[0]) : 0);
   if (trimmed.startsWith("* ") || trimmed.startsWith("- ") || trimmed.startsWith("• ")) {
-    return { indent, text: trimmed.slice(2).trim() };
+    return { indent, contentColumn, text: trimmed.slice(2).trim() };
   }
   const dotIndex = trimmed.indexOf(". ");
   if (dotIndex > 0 && dotIndex <= 3 && /^\d+$/.test(trimmed.slice(0, dotIndex))) {
-    return { indent, text: trimmed.slice(dotIndex + 2).trim() };
+    return { indent, contentColumn, text: trimmed.slice(dotIndex + 2).trim() };
   }
   return null;
 }
@@ -375,7 +467,7 @@ function extractMaterialFindingsSection(body: string): string | null {
   const sectionLines: string[] = [];
   let isFirstLine = true;
   let fence: FenceState | null = null;
-  let activeBulletIndent: number | null = null;
+  let activeBullet: BulletOwner | null = null;
   for (const rawLine of lines) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     const trimmed = line.trim();
@@ -386,12 +478,17 @@ function extractMaterialFindingsSection(body: string): string | null {
       }
       continue;
     }
+    if (fence && bulletFenceEnded(line, fence)) {
+      fence = null;
+    }
     if (fence) {
       fence = nextFenceState(line, fence);
       sectionLines.push(line);
       continue;
     }
-    if (/^ {0,3}#{2,3}\s/.test(line) && !NUMBERED_FINDING_HEADING.test(trimmed)) {
+    const indent = measureIndent(line);
+    const ownedByBullet = activeBullet !== null && indent > activeBullet.indent;
+    if (/^ {0,3}#{2,3}\s/.test(line) && !NUMBERED_FINDING_HEADING.test(trimmed) && !ownedByBullet) {
       break;
     }
     if (trimmed.length === 0) {
@@ -399,13 +496,11 @@ function extractMaterialFindingsSection(body: string): string | null {
       continue;
     }
     if (NUMBERED_FINDING_HEADING.test(trimmed) || HORIZONTAL_RULE.test(line)) {
-      activeBulletIndent = null;
+      activeBullet = null;
       sectionLines.push(line);
       continue;
     }
-    const indent = measureIndent(line);
-    const allowIndentedFence = activeBulletIndent !== null && indent > activeBulletIndent;
-    const nextFence = nextFenceState(line, null, allowIndentedFence);
+    const nextFence = nextFenceState(line, null, ownedByBullet ? activeBullet : null);
     if (nextFence) {
       fence = nextFence;
       sectionLines.push(line);
@@ -413,11 +508,11 @@ function extractMaterialFindingsSection(body: string): string | null {
     }
     const bullet = parseBulletLine(line);
     if (bullet) {
-      if (activeBulletIndent === null || bullet.indent <= activeBulletIndent) {
-        activeBulletIndent = bullet.indent;
+      if (activeBullet === null || bullet.indent <= activeBullet.indent) {
+        activeBullet = { indent: bullet.indent, contentColumn: bullet.contentColumn };
       }
-    } else if (activeBulletIndent !== null && indent <= activeBulletIndent) {
-      activeBulletIndent = null;
+    } else if (activeBullet !== null && indent <= activeBullet.indent) {
+      activeBullet = null;
     }
     sectionLines.push(line);
   }
@@ -454,11 +549,19 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
   const lines = sectionText.split("\n");
   const entries: [string, ...string[]][] = [];
   let activeEntry:
-    | { kind: "subsection" | "bullet"; indent: number; lines: [string, ...string[]] }
+    | {
+        kind: "subsection" | "bullet";
+        indent: number;
+        contentColumn: number;
+        lines: [string, ...string[]];
+      }
     | undefined;
   let fence: FenceState | null = null;
   for (const line of lines) {
     const trimmed = line.trim();
+    if (fence && bulletFenceEnded(line, fence)) {
+      fence = null;
+    }
     if (fence) {
       fence = nextFenceState(line, fence);
       if (activeEntry) {
@@ -474,7 +577,7 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
     if (heading) {
       const entryLines: [string, ...string[]] = [heading];
       entries.push(entryLines);
-      activeEntry = { kind: "subsection", indent: 0, lines: entryLines };
+      activeEntry = { kind: "subsection", indent: 0, contentColumn: 0, lines: entryLines };
       continue;
     }
     if (HORIZONTAL_RULE.test(line)) {
@@ -484,8 +587,11 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
       continue;
     }
     const indent = measureIndent(line);
-    const allowIndentedFence = activeEntry?.kind === "bullet" && indent > activeEntry.indent;
-    const nextFence = nextFenceState(line, null, allowIndentedFence);
+    const bulletOwner =
+      activeEntry?.kind === "bullet" && indent > activeEntry.indent
+        ? { indent: activeEntry.indent, contentColumn: activeEntry.contentColumn }
+        : null;
+    const nextFence = nextFenceState(line, null, bulletOwner);
     if (nextFence) {
       fence = nextFence;
       if (activeEntry) {
@@ -504,7 +610,12 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
       } else {
         const entryLines: [string, ...string[]] = [bullet.text];
         entries.push(entryLines);
-        activeEntry = { kind: "bullet", indent: bullet.indent, lines: entryLines };
+        activeEntry = {
+          kind: "bullet",
+          indent: bullet.indent,
+          contentColumn: bullet.contentColumn,
+          lines: entryLines,
+        };
       }
       continue;
     }
