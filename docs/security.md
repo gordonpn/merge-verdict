@@ -118,6 +118,15 @@ clone, so callers should prefer the consuming reader when they need the payload.
 The secret must come from the deployed secret binding. Deployment ingress limits
 remain necessary for slow requests and aggregate traffic.
 
+The fixed ceiling bounds unauthenticated application buffering without trusting
+client length claims. Platform-only limits leave the application bound implicit;
+header-only checks accept inaccurate lengths, and rereading a clone doubles
+payload handling. A configurable ceiling would add deployment variation without
+improving that boundary. These limits address the
+[webhook buffering report](https://github.com/gordonpn/merge-verdict/issues/271);
+ingress timeout/concurrency and Cloudflare stream-cancellation evidence remain
+part of the [relay deployment scope](https://github.com/gordonpn/merge-verdict/issues/5).
+
 The implementation and tests live in `src/bridge` and `tests/bridge` so the current
 TypeScript and Vitest configurations cover them, adapting the standalone
 `bridge/src` and `bridge/tests` paths proposed in issue 29. Bridge deployment,

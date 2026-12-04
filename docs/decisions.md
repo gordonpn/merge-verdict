@@ -2,14 +2,6 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
-## 2026-12-04: Bound streamed webhook authentication
-
-- Decision: Reject invalid authentication headers before reading and cap streamed webhook bodies at 1 MiB, regardless of Content-Length. Verify and parse the same bounded bytes. Retain the existing body-preserving guard for consumers.
-- Rationale: Signature integrity does not bound unauthenticated buffering costs. A fixed ceiling bounds application buffering without trusting client length claims.
-- Rejected alternatives: Platform-only limits leave the application bound implicit; header-only length checks accept inaccurate lengths; rereading a clone doubles payload handling. A configurable ceiling adds unnecessary deployment variation.
-- Limits: Larger legitimate events receive HTTP 413; byte limits do not replace ingress time or aggregate traffic limits. No deployment is performed.
-- Evidence: [Webhook buffering security report](https://github.com/gordonpn/merge-verdict/issues/271).
-
 ## 2026-12-02: Pair quota evidence and distinguish long-window rate limits
 
 - Decision: Prefer eligible quota comments over generic check text and pair the selected artifact with its own timestamp, retaining current-head check provenance. Classify generic usage-limit and budget prose conservatively as `burst` and honor explicit short retries. Allow a bounded `long_window_rate_limit_timeout_minutes` override when `rateLimitWindow` is `long_window`.

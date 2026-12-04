@@ -53,6 +53,17 @@ describe("bounded webhook bodies", () => {
     if (response instanceof Response) expect(response.status).toBe(401);
   });
 
+  it("returns an empty 401 when the body-preserving guard cannot clone consumed bytes", async () => {
+    const bytes = new Uint8Array(1);
+    const { request } = streamedRequest([bytes], sign(bytes));
+    await request.arrayBuffer();
+
+    const response = await guardWebhookSignature(request, secret);
+
+    expect(response?.status).toBe(401);
+    expect(await response?.text()).toBe("");
+  });
+
   it("authenticates an empty body and skips empty chunks", async () => {
     const header = sign(new Uint8Array());
     const request = new Request("https://example.test", {
