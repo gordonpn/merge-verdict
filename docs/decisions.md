@@ -2,6 +2,14 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-12-04: Reject non-canonical workflow dispatch pull request numbers
+
+- Decision: Accept a dispatch pull request number only when its raw spelling is the canonical decimal form. Do not trim the `pull-request-number` action input, `inputs.pull_request_number`, or `client_payload` strings before that check. Keep accepting positive safe integer payload fields such as `pull_request.number`. Leave the workflow concurrency expression unchanged.
+- Rationale: The concurrency group is fixed from the raw `workflow_dispatch` input before job steps run. Trimming `" 42"` or `"42 "` selects pull request 42 on a different group from an automatic event, so both runs can publish. `"042"` already fails closed. The bridge sends `String(prNumber)`, which is already canonical.
+- Rejected alternatives: Rewriting the group expression cannot move a run that has already been grouped, and that workflow file is owned by a separate open change. Canonicalizing the input in the action would still publish on the non-canonical group.
+- Evidence: Action tests lock `" 42"`, `"42 "`, `"42"`, and `"042"` for the action input and for dispatch payload strings, and a runtime case shows a padded input does not collect or publish.
+- Origin: [Non-canonical dispatch numbers](https://github.com/gordonpn/merge-verdict/issues/279).
+
 ## 2026-12-02: Count distinct quorum members within independent fallback pools
 
 - Decision: Count each reviewer once per fallback pool, including waived stale completions, and keep pools independent. Only the members consumed to satisfy `minCompleted` add to `exemptedReviewerIds` or `appliedWaivers`, while every configured group member stays subject to Condition 3 findings and Condition 4 blocking verdicts.
