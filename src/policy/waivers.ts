@@ -280,7 +280,7 @@ function isNewerCandidate(
 
 /**
  * Extracts authorized maintainer waivers matching the current PR head SHA from conversation comments.
- * Commands inside Markdown fenced code blocks or blockquotes are ignored.
+ * Commands inside Markdown code blocks, blockquotes, or HTML comment blocks are ignored.
  */
 export function parseMaintainerWaivers(
   comments: readonly GitHubConversationComment[],
@@ -309,6 +309,7 @@ export function parseMaintainerWaivers(
     // shortcut: list markers themselves still require spaces, upgrade if a tab-indented marker hides a live waiver inside a rendered fence
     let listColumns: number[] = [];
     let inBlockquote = false;
+    let inHtmlComment = false;
     const lines = comment.body.split(/\r?\n/);
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
@@ -327,6 +328,11 @@ export function parseMaintainerWaivers(
           activeFenceLength = 0;
           activeFenceIndent = 0;
         }
+        continue;
+      }
+
+      if (inHtmlComment) {
+        inHtmlComment = !rawLine.includes("-->");
         continue;
       }
 
@@ -376,6 +382,11 @@ export function parseMaintainerWaivers(
       }
 
       if (inBlockquote) {
+        continue;
+      }
+
+      if (trimmed.startsWith("<!--")) {
+        inHtmlComment = !trimmed.includes("-->", 4);
         continue;
       }
 

@@ -231,6 +231,26 @@ describe("parseMaintainerWaivers", () => {
     expect(waivers).toEqual([]);
   });
 
+  it("ignores HTML comment blocks and keeps their markers inert inside fences", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Hidden command`,
+            "-->",
+            "```",
+            "<!--",
+            "```",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Visible command`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
   it("does not trap fence state on inline backticks or indented fence markers", () => {
     const waivers = parseMaintainerWaivers(
       [
