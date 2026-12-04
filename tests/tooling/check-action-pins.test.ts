@@ -49,11 +49,14 @@ describe("workflow action pins", () => {
         expect(result.stdout).toContain("DEEPSEEK_API_KEY is missing, empty, or whitespace-only");
     },
   );
-  it("accepts immutable actions, containers and reusable workflows plus local actions", () => {
-    const result = check(fixture("pinned"));
+  it.each(["pinned", "input-uses"])(
+    "accepts immutable actions and ordinary input data (%s)",
+    (name) => {
+      const result = check(fixture(name));
 
-    expect(result.status, result.stderr).toBe(0);
-  });
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
   it.each(["tag", "short-sha", "image-tag", "workflow-tag", "non-string"])(
     "rejects %s action references",

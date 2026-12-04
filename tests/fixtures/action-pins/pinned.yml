@@ -4,5 +4,6 @@ jobs:
       - uses: owner/action@0123456789abcdef0123456789abcdef01234567
       - uses: ./local/action
       - uses: docker://owner/image@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      - uses: docker://owner/image:tag@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
   reuse:
     uses: owner/repo/.github/workflows/test.yml@0123456789abcdef0123456789abcdef01234567

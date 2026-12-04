@@ -1,0 +1,11 @@
+env:
+  uses: ordinary-value
+jobs:
+  test:
+    steps:
+      - uses: owner/action@0123456789abcdef0123456789abcdef01234567
+        with:
+          uses: v1
+      - run: echo checked
+        env:
+          uses: v2

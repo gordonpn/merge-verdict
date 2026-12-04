@@ -4,12 +4,15 @@ import { parse } from "yaml";
 
 const directory = resolve(process.argv[2] ?? ".github/workflows");
 
-/** @param {unknown} value @returns {string[]} */
-function unpinnedReferences(value) {
-  if (Array.isArray(value)) return value.flatMap(unpinnedReferences);
+/** @param {unknown} value @param {(string | number)[]} path @returns {string[]} */
+function unpinnedReferences(value, path = []) {
+  if (Array.isArray(value))
+    return value.flatMap((entry, index) => unpinnedReferences(entry, [...path, index]));
   if (value === null || typeof value !== "object") return [];
   return Object.entries(value).flatMap(([key, entry]) => {
-    if (key !== "uses") return unpinnedReferences(entry);
+    const actionLocation =
+      path[0] === "jobs" && (path.length === 2 || (path.length === 4 && path[2] === "steps"));
+    if (key !== "uses" || !actionLocation) return unpinnedReferences(entry, [...path, key]);
     if (typeof entry !== "string") return [String(entry)];
     const pinned =
       entry.startsWith("./") ||
