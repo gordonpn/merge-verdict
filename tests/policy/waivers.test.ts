@@ -319,6 +319,67 @@ describe("parseMaintainerWaivers", () => {
     expect(waivers).toEqual([]);
   });
 
+  it("does not let an HTML marker outside a fence expose a command inside the fence", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "`<!--`",
+            "```",
+            `--> /merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Fenced`,
+            "```",
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason After fence`,
+          ].join("\n"),
+        }),
+        comment({
+          id: 102,
+          body: [
+            "<!--",
+            "```",
+            `/merge-verdict waive reviewer also-hidden sha ${HEAD_SHA} --reason Inside later fence`,
+            "-->",
+            "```",
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("keeps a comment reopened after its closer when spaces precede the next opener", () => {
+    const command = (reviewer: string, reason: string) =>
+      `/merge-verdict waive reviewer ${reviewer} sha ${HEAD_SHA} --reason ${reason}`;
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            "-->    <!--",
+            command("hidden", "Hidden"),
+            "-->",
+            command("visible", "Shown"),
+          ].join("\n"),
+        }),
+        comment({
+          id: 103,
+          body: [
+            "<!--",
+            `--> ${command("before", "Shown before the reopened comment")} <!--`,
+            command("after-open", "Hidden by the reopened comment"),
+            "-->",
+            command("after", "Shown after the second closer"),
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["after", "before", "visible"]);
+  });
+
   it("does not trap fence state on inline backticks or indented fence markers", () => {
     const waivers = parseMaintainerWaivers(
       [
