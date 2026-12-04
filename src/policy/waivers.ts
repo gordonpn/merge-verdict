@@ -75,6 +75,25 @@ function normalizeWaiverTargetId(targetType: WaiverTargetType, rawTargetId: stri
   return `${rawTargetId.slice(0, slashIndex).toLowerCase()}/${rawTargetId.slice(slashIndex + 1)}`;
 }
 
+/** Visible text on a line, and whether an HTML comment remains open after it. */
+function consumeHtmlComments(line: string): { readonly visible: string; readonly open: boolean } {
+  let visible = "";
+  let index = 0;
+  while (index < line.length) {
+    const openAt = line.indexOf("<!--", index);
+    if (openAt === -1) {
+      return { visible: visible + line.slice(index), open: false };
+    }
+    visible += line.slice(index, openAt);
+    const closeAt = line.indexOf("-->", openAt + 4);
+    if (closeAt === -1) {
+      return { visible, open: true };
+    }
+    index = closeAt + 3;
+  }
+  return { visible, open: false };
+}
+
 function parseWaiverCommand(line: string): {
   readonly targetType: WaiverTargetType;
   readonly targetId: string;
@@ -281,6 +300,8 @@ function isNewerCandidate(
 /**
  * Extracts authorized maintainer waivers matching the current PR head SHA from conversation comments.
  * Commands inside Markdown code blocks, blockquotes, or HTML comment blocks are ignored.
+ * Comment markers are scanned in order. An unclosed marker hides the rest of the comment.
+ * A command after the closing marker still applies.
  */
 export function parseMaintainerWaivers(
   comments: readonly GitHubConversationComment[],
@@ -313,7 +334,13 @@ export function parseMaintainerWaivers(
     const lines = comment.body.split(/\r?\n/);
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-      const rawLine = lines[lineIndex] ?? "";
+      let rawLine = lines[lineIndex] ?? "";
+      if (inHtmlComment) {
+        const closeAt = rawLine.indexOf("-->");
+        if (closeAt === -1) continue;
+        rawLine = rawLine.slice(closeAt + 3);
+        inHtmlComment = false;
+      }
       const trimmed = rawLine.trim();
       const isTabIndented = /^ {0,3}\t/.test(rawLine);
       const leadingSpaces = /^ */.exec(rawLine)?.[0].length ?? 0;
@@ -328,11 +355,6 @@ export function parseMaintainerWaivers(
           activeFenceLength = 0;
           activeFenceIndent = 0;
         }
-        continue;
-      }
-
-      if (inHtmlComment) {
-        inHtmlComment = !rawLine.includes("-->");
         continue;
       }
 
@@ -385,12 +407,9 @@ export function parseMaintainerWaivers(
         continue;
       }
 
-      if (trimmed.startsWith("<!--")) {
-        inHtmlComment = !trimmed.includes("-->", 4);
-        continue;
-      }
-
-      const parsedCommand = parseWaiverCommand(trimmed);
+      const consumed = consumeHtmlComments(trimmed);
+      inHtmlComment = consumed.open;
+      const parsedCommand = parseWaiverCommand(consumed.visible.trim());
       if (parsedCommand === null || parsedCommand.headSha !== targetHeadSha) {
         continue;
       }
