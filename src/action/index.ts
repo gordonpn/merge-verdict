@@ -962,6 +962,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
   const trustedRepository = parseRepository(env.GITHUB_REPOSITORY);
   let checksClient: ChecksClient | undefined;
   let trustedHeadSha: string | null = null;
+  let checkName: string | undefined;
   let failFast = false;
   let initialPrData: GitHubPullRequestData;
   let config: ReturnType<typeof parseConfig>;
@@ -997,6 +998,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     collector = options.collector ?? (options.createCollector ?? createGitHubCollector)(token);
     initialPrData = await collector.collectPullRequest(collectInput);
     config = parseConfig(initialPrData.policyContent);
+    checkName = config.approval.requiredCheck;
     snapshot = buildSnapshot(
       initialPrData,
       evaluatedAt,
@@ -1015,6 +1017,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
           evaluatedAt,
           errorCode: "PRE_EVALUATION_ERROR",
           errorMessage: diagnostic,
+          ...(checkName === undefined ? {} : { checkName }),
         });
       } catch (publicationError) {
         diagnostic = sanitizeDiagnostic(
@@ -1106,6 +1109,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       pullNumber: pullRequestNumber,
       snapshot,
       verdict: evaluation.verdict,
+      checkName: config.approval.requiredCheck,
       evaluatedAt,
       requiredChecks: config.requiredChecks,
       appliedWaivers: evaluation.appliedWaivers,
@@ -1135,6 +1139,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
         evaluatedAt,
         errorCode: "PUBLICATION_ERROR",
         errorMessage: diagnostic,
+        checkName: config.approval.requiredCheck,
       });
     } catch (invalidationError) {
       diagnostic = sanitizeDiagnostic(
