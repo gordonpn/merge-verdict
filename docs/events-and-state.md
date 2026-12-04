@@ -127,20 +127,20 @@ This read is a preflight. `publishCheckRun` compares the fingerprint, then lists
 
 ### 3.3. Fast Invalidation Path vs. Evaluation Path
 
-A critical operational pattern is separating the fast invalidation path from the slower evaluation and AI inference path:
+Fast invalidation is a design target. The current runner does not mark an existing check `in_progress` before snapshot collection.
 
-1. **Immediate Invalidation**: Upon receiving any relevant PR event (commit push, new review comment, or thread status modification), the workflow or webhook bridge immediately updates the existing `merge-verdict` check run status to `in_progress` (or non-passing).
-2. **Evaluation Window Isolation**: Without this fast invalidation step, a previously passing check run on commit `abc123f` remains usable to satisfy branch protection throughout the duration of the evaluation run (which may take 15 to 45 seconds).
-3. **Execution**: The evaluation engine then proceeds with data collection, normalization, deterministic verification, and optional semantic analysis.
+1. **Current evaluation**: A relevant event starts the workflow. The runner collects the snapshot and publishes after policy evaluation. A previous `PASS` on that head can remain visible for the whole run.
+2. **Design target**: On a commit push, review comment, or thread change, set the existing `merge-verdict` check to `in_progress` or a non-passing conclusion before analysis. That would stop an earlier success from satisfying branch protection during the evaluation window.
+3. **Execution**: Data collection, normalization, deterministic verification, and optional semantic analysis follow the snapshot. Publication uses the preflight in section 3.2.
 
 ### 3.4. Race Window Mitigation and Defense in Depth
 
-Even with a fast invalidation path, a brief network window exists between an event occurring on GitHub and the invalidation API call reaching GitHub. It is not an atomic platform transaction.
+The current runner does not invalidate the check before evaluation, so the race window is the whole run. A previous `PASS` can remain visible until publication.
 
-To eliminate this window:
+The platform mitigation that exists today:
 
 - Repositories should enable GitHub's native **Require conversation resolution before merging** branch protection rule.
-- If a reviewer adds a blocking comment or unresolves a thread, GitHub immediately locks the merge button natively at the platform level, before Merge Verdict's invalidation check arrives.
+- If a reviewer adds a blocking comment or unresolves a thread, and conversation resolution is required, GitHub locks the merge button without waiting for Merge Verdict to publish.
 - Merge Verdict acts as the automated reconciler that verifies all conditions, while native conversation resolution serves as the instantaneous hardware lock.
 
 ### 3.5. Synthetic Merge Commits and Merge Queues
@@ -153,13 +153,11 @@ Merge queue execution is not implemented by the current workflow. The following 
 
 ## 4. State Transitions and Verdict Lifecycle
 
-The diagram below outlines the state machine governing Merge Verdict outcomes, including the fast invalidation path.
+The diagram below outlines the implemented verdict lifecycle. It does not include pre-collection invalidation.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> EventReceived: Trigger Event Received
-    EventReceived --> FastInvalidate: PR update or new comment
-    FastInvalidate --> Evaluating: Set check run to in_progress
+    [*] --> Evaluating: Eligible trigger starts collection
 
     Evaluating --> Pending: Required CI running or reviewer incomplete
     Evaluating --> Failing: Check failed or blocking thread unresolved
@@ -196,12 +194,13 @@ stateDiagram-v2
 If Merge Verdict previously submitted an `APPROVE` review on commit `SHA-A`, and subsequent events occur on the PR:
 
 - **New Commit Pushed (`SHA-B`)**:
-  - The status check `merge-verdict` on `SHA-B` defaults to `in_progress` until verified.
-  - If the repository has configured GitHub branch protection to "Dismiss stale pull request approvals when new commits are pushed", GitHub automatically dismisses the approval.
-  - If GitHub stale approval dismissal is not enabled at the repo level, Merge Verdict explicitly calls the GitHub API (`PUT /repos/{owner}/{repo}/pulls/{number}/reviews/{review_id}/dismissals`) with message: "Invalidated by new commit SHA-B."
+  - `SHA-B` has no `merge-verdict` check until an evaluation publishes one. A previous `PASS` on `SHA-A` stays on `SHA-A`. The runner does not create an `in_progress` check before collection.
+  - If the repository dismisses stale pull request approvals when new commits are pushed, GitHub dismisses the approval.
+  - When the published verdict is not `PASS`, the publisher dismisses installation-owned `APPROVE` reviews. The default message is "Dismissed Merge Verdict approval because verification criteria are no longer satisfied."
 - **Thread Reopened or Blocking Comment Added on Same Commit**:
-  - Merge Verdict immediately updates the commit check run on `SHA-A` from `success` to `failure`.
-  - The engine dismisses its prior approval review.
+  - An eligible comment, review, or manual dispatch re-evaluates and publishes. Resolving or unresolving a thread without one of those events does not start the workflow.
+  - The check on `SHA-A` changes only when that publication runs. A previous `PASS` can remain visible until then.
+  - A non-`PASS` verdict dismisses installation-owned approvals with the same default message.
 
 ### 5.2. Partial Failure Recovery
 
