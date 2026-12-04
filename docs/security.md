@@ -106,11 +106,17 @@ string equality or a hand-written timing loop. Headers must contain exactly
 `sha256=` followed by 64 hexadecimal digits. Missing secrets, malformed or
 mismatched signatures, unreadable bodies, and cryptographic failures fail closed.
 
-A future bridge handler must call `guardWebhookSignature(request, secret)` before
-parsing or processing a payload, returning its non-null response immediately.
-Rejections return HTTP 401 with an empty body. A null result permits processing;
-the request body remains unread because the guard verifies a clone. The secret
-must come from the deployed secret binding.
+The Worker calls `readVerifiedWebhookBody(request, secret)` before parsing or
+processing a payload. It rejects missing secrets and malformed signature headers
+before pulling the body, and counts streamed bytes independently of any declared
+length. Bodies over 1 MiB receive an empty HTTP 413 and stream cancellation; other
+authentication failures receive an empty HTTP 401. Success returns the exact
+authenticated bytes for JSON parsing, avoiding a second request-body read.
+`guardWebhookSignature` retains its body-preserving API for other callers,
+returning null on success or the same bounded rejection response. It verifies a
+clone, so callers should prefer the consuming reader when they need the payload.
+The secret must come from the deployed secret binding. Deployment ingress limits
+remain necessary for slow requests and aggregate traffic.
 
 The implementation and tests live in `src/bridge` and `tests/bridge` so the current
 TypeScript and Vitest configurations cover them, adapting the standalone

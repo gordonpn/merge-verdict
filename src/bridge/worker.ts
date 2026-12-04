@@ -1,5 +1,5 @@
 import { createDebouncer, type DispatchInput } from "./debouncer.js";
-import { guardWebhookSignature } from "./verify-signature.js";
+import { readVerifiedWebhookBody } from "./verify-signature.js";
 
 const DEFAULT_WORKFLOW_ID = "merge-verdict.yml";
 const DEFAULT_API_BASE_URL = "https://api.github.com";
@@ -280,9 +280,9 @@ export function createWebhookHandler(options: WebhookHandlerOptions): WebhookHan
       });
     }
 
-    const authFailure = await guardWebhookSignature(request, options.webhookSecret);
-    if (authFailure) {
-      return authFailure;
+    const rawBody = await readVerifiedWebhookBody(request, options.webhookSecret);
+    if (rawBody instanceof Response) {
+      return rawBody;
     }
 
     const eventName = request.headers.get("X-GitHub-Event")?.trim();
@@ -292,7 +292,7 @@ export function createWebhookHandler(options: WebhookHandlerOptions): WebhookHan
 
     let parsedJson: unknown;
     try {
-      const text = await request.text();
+      const text = new TextDecoder().decode(rawBody);
       parsedJson = JSON.parse(text);
     } catch {
       return jsonResponse(400, { error: "Invalid JSON payload" });
