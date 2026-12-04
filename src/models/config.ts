@@ -309,6 +309,24 @@ const CanonicalMergeVerdictConfigSchema = z
       }
       groupNames.add(normalized);
     }
+    for (let index = 0; index < config.requiredReviewerGroups.length; index++) {
+      const group = config.requiredReviewerGroups[index];
+      if (!group) continue;
+      // Same fallback subject as an unnamed group: exact-deduped reviewers, default sort, comma join.
+      const joined = [...new Set(group.reviewers)].sort().join(",");
+      const normalizedJoined = joined.toLowerCase();
+      for (let otherIndex = 0; otherIndex < config.requiredReviewerGroups.length; otherIndex++) {
+        if (otherIndex === index) continue;
+        const otherName = config.requiredReviewerGroups[otherIndex]?.name;
+        if (otherName === undefined) continue;
+        if (otherName.toLowerCase() !== normalizedJoined) continue;
+        context.addIssue({
+          code: "custom",
+          path: ["requiredReviewerGroups", index, "reviewers"],
+          message: `Reviewer group subject "${joined}" collides with reviewer group name "${otherName}".`,
+        });
+      }
+    }
     if (
       config.longWindowRateLimitTimeoutMinutes !== undefined &&
       config.longWindowRateLimitTimeoutMinutes > config.rateLimitTimeoutMinutes

@@ -2,6 +2,14 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-12-04: Reject reviewer group names that match another group's joined members
+
+- Decision: Reject configuration when an explicit reviewer group name equals, case-insensitively, another group's joined members. Joined members are the reviewers after exact deduplication, default sort, and comma join. A group may still use a name equal to its own joined members.
+- Rationale: An unnamed group uses that joined string as its reason subject. Reusing it as another group's name makes condition reasons ambiguous. Comparing every group's joined members, not only unnamed groups, matches the rule that names must not equal another group's joined members.
+- Rejected alternatives: Changing evaluator subject formatting would alter existing reason identities. Exact-case comparison would diverge from the duplicate-name check. Limiting the check to unnamed groups would still allow a name to equal a named group's joined members.
+- Evidence: Config parse tests cover the colliding unnamed pair, case-insensitive and sorted member order, a named group's joined members, and unique names that do not collide.
+- Origin: [Reviewer group subject collision](https://github.com/gordonpn/merge-verdict/issues/278).
+
 ## 2026-12-02: Count distinct quorum members within independent fallback pools
 
 - Decision: Count each reviewer once per fallback pool, including waived stale completions, and keep pools independent. Only the members consumed to satisfy `minCompleted` add to `exemptedReviewerIds` or `appliedWaivers`, while every configured group member stays subject to Condition 3 findings and Condition 4 blocking verdicts.

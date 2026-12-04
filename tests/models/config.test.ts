@@ -671,6 +671,63 @@ required_reviewer_groups:
     ).toThrow();
   });
 
+  it("rejects a reviewer group subject that collides with another group's name", () => {
+    const collidingGroups: readonly {
+      readonly groups: readonly { readonly name?: string; readonly reviewers: readonly string[] }[];
+      readonly message: string;
+    }[] = [
+      {
+        groups: [{ reviewers: ["a", "b"] }, { name: "a,b", reviewers: ["c"] }],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "a,b".',
+      },
+      {
+        groups: [{ name: "A,B", reviewers: ["c"] }, { reviewers: ["b", "a"] }],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "A,B".',
+      },
+      {
+        groups: [
+          { name: "other", reviewers: ["a", "b"] },
+          { name: "a,b", reviewers: ["c"] },
+        ],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "a,b".',
+      },
+    ];
+
+    for (const collidingGroup of collidingGroups) {
+      const result = MergeVerdictConfigSchema.safeParse({
+        requiredReviewerGroups: collidingGroup.groups,
+      });
+      expect(result.success).toBe(false);
+      if (result.success) continue;
+      expect(result.error.issues.map((issue) => issue.message)).toContain(collidingGroup.message);
+    }
+  });
+
+  it("accepts reviewer group names that do not equal another group's joined members", () => {
+    const config = MergeVerdictConfigSchema.parse({
+      requiredReviewerGroups: [
+        { name: "security", reviewers: ["alice", "bob"] },
+        { reviewers: ["b", "a"] },
+        { name: "b,a", reviewers: ["c"] },
+      ],
+    });
+
+    expect(config.requiredReviewerGroups).toEqual([
+      { name: "security", minCompleted: 1, reviewers: ["alice", "bob"] },
+      { minCompleted: 1, reviewers: ["b", "a"] },
+      { name: "b,a", minCompleted: 1, reviewers: ["c"] },
+    ]);
+
+    const ownSubject = MergeVerdictConfigSchema.parse({
+      requiredReviewerGroups: [
+        { name: "a,b", reviewers: ["a", "b"] },
+        { name: "security", reviewers: ["alice"] },
+      ],
+    });
+    expect(ownSubject.requiredReviewerGroups[0]?.name).toBe("a,b");
+    expect(ownSubject.requiredReviewerGroups[1]?.reviewers).toEqual(["alice"]);
+  });
+
   it("parses valid long_window_rate_limit_timeout_minutes", () => {
     const config = parseConfig(`
 allow_advisory_exemptions: true
