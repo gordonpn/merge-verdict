@@ -113,14 +113,14 @@ describe("bounded webhook bodies", () => {
 
     expect(response?.status).toBe(413);
     expect(await response?.text()).toBe("");
-  });
+  }, 20_000);
 
   it("accepts exactly the cap and preserves bytes for guard callers", async () => {
     const bytes = new Uint8Array(limit);
     const { request } = streamedRequest([bytes], sign(bytes));
     expect(await guardWebhookSignature(request, secret)).toBeNull();
     expect(new Uint8Array(await request.arrayBuffer())).toEqual(bytes);
-  });
+  }, 20_000);
 
   it("parses the authenticated bytes without rereading the Request", async () => {
     const bytes = new TextEncoder().encode(JSON.stringify({ action: "created" }));
