@@ -227,6 +227,15 @@ describe("automatic verdict workflow routing", () => {
     expect(evaluateIf).toContain("github.actor != 'dependabot[bot]'");
     expect(evaluateIf).toContain("github.actor != 'dependabot'");
     expect(evaluateIf).toContain("github.event.pull_request.number != null");
+    expect(evaluateIf).toContain("github.event.check_run.pull_requests != null");
+    expect(evaluateIf).toContain(
+      "github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null",
+    );
+    expect(evaluateIf).toContain("github.event.workflow_run.pull_requests != null");
+    expect(evaluateIf).toContain(
+      "github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null",
+    );
+    expect(evaluateIf).toContain("github.event.check_run.app.slug != ''");
 
     const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
     expect(rawWorkflow).toContain("github.run_id");
@@ -620,6 +629,44 @@ describe("automatic verdict workflow routing", () => {
         expectedPr: 154,
       },
     ];
+
+    const group = (
+      parse(readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8")) as {
+        jobs?: { evaluate?: { concurrency?: { group?: string } } };
+      }
+    ).jobs?.evaluate?.concurrency?.group;
+    const expression = group?.match(/^merge-verdict-\$\{\{\s*([\s\S]*?)\s*\}\}$/)?.[1];
+    if (expression === undefined) {
+      throw new Error("concurrency group is not a merge-verdict expression");
+    }
+    const operands: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let index = 0; index < expression.length; index += 1) {
+      const char = expression[index];
+      if (char === "(") {
+        depth += 1;
+      } else if (char === ")") {
+        depth -= 1;
+      } else if (depth === 0 && expression.startsWith("||", index)) {
+        operands.push(expression.slice(start, index).trim());
+        start = index + 2;
+        index += 1;
+      }
+    }
+    operands.push(expression.slice(start).trim());
+    expect(operands.map((operand) => operand.replace(/\s+/g, " "))).toEqual([
+      "inputs.pull_request_number",
+      "github.event.pull_request.number",
+      "(github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number)",
+      expect.stringContaining("github.event.check_run.pull_requests[0].number"),
+      expect.stringContaining("github.event.workflow_run.pull_requests[0].number"),
+      "github.run_id",
+    ]);
+    expect(operands[3]).toContain("github.event.check_run.pull_requests != null");
+    expect(operands[3]).toContain("github.event.check_run.pull_requests[1] == null");
+    expect(operands[4]).toContain("github.event.workflow_run.pull_requests != null");
+    expect(operands[4]).toContain("github.event.workflow_run.pull_requests[1] == null");
 
     for (const testCase of testCases) {
       const extracted = extractPullRequestNumber(

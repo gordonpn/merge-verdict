@@ -172,7 +172,7 @@ Merge Verdict operates in GitHub Actions in both models. The dedicated App model
 
 ## 5. Data Flow and Event-to-Verdict Sequence
 
-The sequence diagram below shows the implemented evaluation and Checks API publication flow inside `runAction`. Pre-collection fast invalidation (marking an existing passing check run `in_progress` before querying the full PR snapshot) is a design target recorded in [Events and State Management](events-and-state.md#33-fast-invalidation-path-vs-evaluation-path) and is not emitted ahead of snapshot collection by the current workflow runner.
+The sequence diagram below shows the implemented evaluation and Checks API publication flow inside `runAction`. The native path is a push or an eligible review comment. Resolving a thread without a push or an eligible comment does not start this workflow. That path uses the optional relay, which calls `workflow_dispatch`, or a manual `workflow_dispatch`. Pre-collection fast invalidation (marking an existing passing check run `in_progress` before querying the full PR snapshot) is a design target recorded in [Events and State Management](events-and-state.md#33-fast-invalidation-path-vs-evaluation-path) and is not emitted ahead of snapshot collection by the current workflow runner.
 
 ```mermaid
 sequenceDiagram
@@ -183,7 +183,7 @@ sequenceDiagram
     participant Core as Merge Verdict Engine
     participant LLM as Optional LLM (DeepSeek)
 
-    Dev->>GH: Push commit or update review thread
+    Dev->>GH: Push commit or post an eligible review comment
     GH->>WF: Trigger workflow (pull_request_target / review / workflow_run)
     WF->>WF: Acquire PR concurrency lock (serialized queue per PR)
     WF->>Core: Invoke verification engine
