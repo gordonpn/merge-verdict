@@ -78,7 +78,7 @@ Unknown diagnostic wording remains `FAILED` until its meaning is verified.
 
 ### 2.4. DeepSeek Review
 
-- **Identity**: Repository GitHub Actions workflow (`.github/workflows/deepseek-review.yml`) using `hustcer/deepseek-review@v1`.
+- **Identity**: Repository GitHub Actions workflow (`.github/workflows/deepseek-review.yml`) using `hustcer/deepseek-review@15a228bf15e01ef1f4d195eab4febbd7809dd2ed` (v1.22). See the [source and runtime audit](deepseek-action-audit.md) for residual transitive trust.
 - **Artifacts Emitted**:
   - PR review submission with state `COMMENTED` from `github-actions[bot]`.
   - Review body containing explicit verdict headers: `## Verdict: APPROVE / APPROVE WITH MINOR FINDINGS / REQUEST CHANGES / BLOCK`.

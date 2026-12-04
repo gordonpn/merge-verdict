@@ -1,0 +1,4 @@
+jobs:
+  test:
+    steps:
+      - uses: docker://owner/image:latest

@@ -54,6 +54,9 @@ jobs:
       - name: Check documentation
         run: just check-docs
 
+      - name: Check workflow action pins
+        run: just check-action-pins
+
       - name: Build standalone bundles
         run: just build
 
