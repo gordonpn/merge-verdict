@@ -103,6 +103,18 @@ describe("bounded webhook bodies", () => {
     },
   );
 
+  it("returns 413 from the body-preserving guard when the clone exceeds the cap", async () => {
+    const { request } = streamedRequest(
+      [new Uint8Array(limit), new Uint8Array(1)],
+      `sha256=${"ab".repeat(32)}`,
+    );
+
+    const response = await guardWebhookSignature(request, secret);
+
+    expect(response?.status).toBe(413);
+    expect(await response?.text()).toBe("");
+  });
+
   it("accepts exactly the cap and preserves bytes for guard callers", async () => {
     const bytes = new Uint8Array(limit);
     const { request } = streamedRequest([bytes], sign(bytes));
