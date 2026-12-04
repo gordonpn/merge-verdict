@@ -283,6 +283,43 @@ describe("parseMaintainerWaivers", () => {
     expect(waivers.map((waiver) => waiver.targetId)).toEqual(["afterline", "before", "visible"]);
   });
 
+  it("honors an HTML comment closer when a fence-like line sits inside the comment", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            "```",
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Example`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("does not let a comment closer inside a single-line code span end the comment", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            "`-->`",
+            `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Still hidden`,
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason After real closer`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
   it("does not let an unterminated HTML marker inside a fence hide a later waiver", () => {
     const waivers = parseMaintainerWaivers(
       [
