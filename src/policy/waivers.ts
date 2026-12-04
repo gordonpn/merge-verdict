@@ -303,6 +303,7 @@ function isNewerCandidate(
  * Comment markers are scanned in order. An unclosed marker hides the rest of the comment.
  * A command after the closing marker still applies.
  * A fence stays opaque: markers inside it do not open or close a comment.
+ * A blockquote line can open a comment, and that comment still hides later commands.
  */
 export function parseMaintainerWaivers(
   comments: readonly GitHubConversationComment[],
@@ -360,10 +361,16 @@ export function parseMaintainerWaivers(
           activeFenceIndent = openingFence.indent;
           continue;
         }
+        const openedOnQuote = rawLine.trim().startsWith(">");
         const closeAt = rawLine.indexOf("-->");
         if (closeAt === -1) continue;
         const consumedRemainder = consumeHtmlComments(rawLine.slice(closeAt + 3));
         inHtmlComment = consumedRemainder.open;
+        if (openedOnQuote) {
+          inBlockquote = true;
+          listColumns = [];
+          continue;
+        }
         rawLine = consumedRemainder.visible;
       }
       const trimmed = rawLine.trim();
@@ -377,6 +384,8 @@ export function parseMaintainerWaivers(
       if (trimmed.startsWith(">")) {
         inBlockquote = true;
         listColumns = [];
+        const consumedQuote = consumeHtmlComments(trimmed);
+        inHtmlComment = inHtmlComment || consumedQuote.open;
         continue;
       }
 

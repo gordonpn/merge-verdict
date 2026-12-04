@@ -302,6 +302,55 @@ describe("parseMaintainerWaivers", () => {
     expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
   });
 
+  it("ignores a waiver after a blockquote line that opens an HTML comment", () => {
+    const command = (reviewer: string, reason: string) =>
+      `/merge-verdict waive reviewer ${reviewer} sha ${HEAD_SHA} --reason ${reason}`;
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "> <!-- draft",
+            "",
+            command("hidden", "Draft"),
+            "-->",
+            command("visible", "Shown"),
+          ].join("\n"),
+        }),
+        comment({
+          id: 104,
+          body: ["> ordinary quote", "", command("after-quote", "After an ordinary quote")].join(
+            "\n",
+          ),
+        }),
+        comment({
+          id: 105,
+          body: [
+            "> <!-- note -->",
+            "",
+            command("quote-closed", "After a comment that starts and ends on the quote"),
+          ].join("\n"),
+        }),
+        comment({
+          id: 106,
+          body: [
+            "<!--",
+            `> --> ${command("quoted-closer", "On the quoted closer")}`,
+            "",
+            command("after-quoted-closer", "After the quoted closer"),
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual([
+      "after-quote",
+      "after-quoted-closer",
+      "quote-closed",
+      "visible",
+    ]);
+  });
+
   it("keeps an unterminated HTML comment closed through a blank line", () => {
     const waivers = parseMaintainerWaivers(
       [
