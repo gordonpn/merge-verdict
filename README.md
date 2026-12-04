@@ -113,6 +113,8 @@ using it in automation; it does not fetch or establish remote freshness itself.
 
 DeepSeek normalization accepts supported heading and standalone bold verdicts, prefers current-head evidence, and preserves unresolved material findings when verdicts conflict. Fenced example headings cannot select the Material Findings section. See the [reviewer integration contract](docs/reviewer-integrations.md) for formatting boundaries and fail-closed behavior.
 
+`just check-action-pins` rejects mutable external action and reusable-workflow references in repository workflows. The [reviewer supply-chain audit](docs/deepseek-action-audit.md) records the DeepSeek source pin and its remaining transitive runtime trust.
+
 The exported `resolveWorkflowRunPullRequestNumber` helper resolves one unambiguous
 PR from direct references, fork head coordinates, or allowlisted comment-run
 artifacts. REST lookups inspect up to 10 pages and 1000 items and return `null`

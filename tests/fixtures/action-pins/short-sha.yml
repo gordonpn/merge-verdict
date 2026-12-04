@@ -1,0 +1,4 @@
+jobs:
+  test:
+    steps:
+      - uses: owner/action@0123456
