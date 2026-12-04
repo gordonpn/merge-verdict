@@ -35,6 +35,74 @@ describe("normalizeDeepSeekReviewer", () => {
     return { ...makeSubsectionReview("BLOCK", "## Missing Verification"), body };
   }
 
+  function makeSectionSelectionReview(
+    opening: string,
+    closing: string,
+    heading: string | null,
+    lineEnding: string,
+  ): GitHubReviewSubmission {
+    const actual = heading
+      ? readFileSync(new URL("../fixtures/deepseek/actual-section.md", import.meta.url), "utf8")
+          .replace("{{heading}}", heading)
+          .trimEnd()
+      : "";
+    const body = readFileSync(
+      new URL("../fixtures/deepseek/section-selection.md", import.meta.url),
+      "utf8",
+    )
+      .replace("{{opening}}", opening)
+      .replace("{{closing}}", closing)
+      .replace("{{example_heading}}", heading ?? "###")
+      .replaceAll("{{example_indent}}", heading?.match(/^ */)?.[0] ?? "")
+      .replace("{{actual}}", actual)
+      .replaceAll("\n", lineEnding);
+    return makeVerdictReview(body);
+  }
+
+  it.each([
+    ["```markdown", "```", "##", "\n"],
+    ["~~~markdown", "~~~", "###", "\n"],
+    ["   ````markdown", "   `````", "###", "\r\n"],
+    ["   ~~~~markdown", "   ~~~~~", "##", "\r\n"],
+    ["- Example:\n    ```markdown", "    ```", "  ##", "\n"],
+  ])(
+    "ignores a fenced heading before the actual section (%s)",
+    (opening, closing, heading, eol) => {
+      const review = makeSectionSelectionReview(opening, closing, heading, eol);
+
+      const result = normalizeDeepSeekReviewer({ headSha, reviews: [review] });
+
+      expect(result.status).toBe("COMPLETED");
+      expect(result.verdict).toBe("CHANGES_REQUESTED");
+      expect(result.findings).toEqual([
+        {
+          id: "deepseek_finding_1",
+          reviewerId: "deepseek-review",
+          title: "HIGH - Retain the actual finding",
+          description: "HIGH - Retain the actual finding\nActual finding evidence.",
+          severity: "HIGH",
+          isBlocking: true,
+          isResolved: false,
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    ["```markdown", "```"],
+    ["~~~markdown", "~~~"],
+    ["````markdown", "```"],
+    ["~~~markdown", "```"],
+    ["```markdown", ""],
+  ])("excludes findings when headings only occur in a fence (%s)", (opening, closing) => {
+    const review = makeSectionSelectionReview(opening, closing, null, "\n");
+
+    const result = normalizeDeepSeekReviewer({ headSha, reviews: [review] });
+
+    expect(result.findings).toEqual([]);
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+  });
+
   it.each(["**Verdict:** `APPROVE`", "__Verdict:__ ~~APPROVE~~", "**Verdict:** _APPROVE_"])(
     "rejects code or strike delimiters in a bold verdict value: %s",
     (body) => {

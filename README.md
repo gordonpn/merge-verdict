@@ -111,7 +111,7 @@ remote-tracking default branch, requiring the expected repository and optionally
 pin. It checks repository-wide index flags even from a subdirectory. See [the script contract](docs/default-branch-assertion.md) before
 using it in automation; it does not fetch or establish remote freshness itself.
 
-DeepSeek normalization accepts supported heading and standalone bold verdicts, prefers current-head evidence, and preserves unresolved material findings when verdicts conflict. See the [reviewer integration contract](docs/reviewer-integrations.md) for formatting boundaries and fail-closed behavior.
+DeepSeek normalization accepts supported heading and standalone bold verdicts, prefers current-head evidence, and preserves unresolved material findings when verdicts conflict. Fenced example headings cannot select the Material Findings section. See the [reviewer integration contract](docs/reviewer-integrations.md) for formatting boundaries and fail-closed behavior.
 
 The exported `resolveWorkflowRunPullRequestNumber` helper resolves one unambiguous
 PR from direct references, fork head coordinates, or allowlisted comment-run
