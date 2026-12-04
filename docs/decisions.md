@@ -2,6 +2,14 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-12-02: Count distinct quorum members within independent fallback pools
+
+- Decision: Count each reviewer once per fallback pool, including waived stale completions, and keep pools independent. Only the members consumed to satisfy `minCompleted` add to `exemptedReviewerIds` or `appliedWaivers`, while every configured group member stays subject to Condition 3 findings and Condition 4 blocking verdicts.
+- Rationale: Counting a waived stale completion twice allowed an unmet pool to pass, and eager exemption recording hid unconsumed deficits or unrelated failures.
+- Rejected alternatives: Rejecting reviewer reuse across pools changes the pooled configuration semantics. Hiding findings or `CHANGES_REQUESTED` from non-consumed group members creates a bypass.
+- Evidence: Regression tests reproduce double-counted waiver passes, overlapping pool ordering, minimal exemption consumption, and unrecoverable `FAILED` precedence.
+- Origin: [Fallback reviewer groups](https://github.com/gordonpn/merge-verdict/issues/206).
+
 ## 2026-12-02: Pair quota evidence and distinguish long-window rate limits
 
 - Decision: Prefer eligible quota comments over generic check text and pair the selected artifact with its own timestamp, retaining current-head check provenance. Classify generic usage-limit and budget prose conservatively as `burst` and honor explicit short retries. Allow a bounded `long_window_rate_limit_timeout_minutes` override when `rateLimitWindow` is `long_window`.

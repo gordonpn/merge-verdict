@@ -345,6 +345,24 @@ long_window_rate_limit_timeout_minutes: 0
 - **Rate-Limit Windows (`burst` vs `long_window`)**: Reviewer normalizers tag head-matched rate-limit evidence with `rateLimitWindow`: short cooldowns use `"burst"` (governed by `rate_limit_timeout_minutes`), while multi-hour, daily/weekly budget, or insufficient-quota notices use `"long_window"`. When `allow_advisory_exemptions: true` and `long_window_rate_limit_timeout_minutes` (`0 <= long_window_rate_limit_timeout_minutes <= rate_limit_timeout_minutes`) is set, `"long_window"` reviewers use the shorter timeout (or `0` for immediate exemption on current head evidence without unresolved blocking findings or `CHANGES_REQUESTED`).
 - **Diagnostic Provenance**: Classification is a heuristic over trusted reviewer diagnostics. Generic usage-limit or review-budget wording alone defaults to `burst`; an explicit retry under two hours takes precedence over quota wording. CodeRabbit and Sourcery prefer eligible comments at or after the check completion and pair their text with their own update/creation timestamp. A valid current-head rate-limit check is still required before such a comment can start an exemption timer. Codex persistent state comments use their update timestamp, falling back to creation only when no update exists. Invalid or unbound timestamps never start an exemption timer.
 
+### 10.3. Fallback Reviewer Groups
+
+Repositories with multiple automated reviewers can configure pooled quorum requirements:
+
+```yaml
+required_reviewer_groups:
+  - name: ai-review-quorum
+    min_completed: 1
+    reviewers:
+      - coderabbitai
+      - deepseek-review
+      - pr-agent
+```
+
+- **Quorum Semantics (`required_reviewer_groups`)**: Each group requires at least `min_completed` (default `1`) distinct reviewers from `reviewers` to have a completed, fresh review on `head_sha` (or an eligible rate-limit exemption or `waive reviewer` override). When satisfied, the group passes Condition 2 (`REVIEWER_GROUP_INCOMPLETE`) and Condition 5 (`REVIEWER_GROUP_STALE`). If fewer than `min_completed` non-`FAILED` members remain in the group, `FAILED` members fail Condition 2 with `ERROR` (`REVIEWER_EXECUTION_FAILED`). Strict `required_reviewers` continues to require every listed reviewer when configured.
+- **Finding & Verdict Isolation**: Even when a fallback reviewer satisfies a group's completion quorum, every member of every configured group remains subject to Condition 3 (unresolved blocking findings) and Condition 4 (`CHANGES_REQUESTED` decisions).
+- **Distinctness and Waiting**: A member covered by a waiver counts once within its group, including when its completed evidence is stale. Pools are independent: a fresh reviewer may satisfy multiple pools containing that reviewer. An unmet pool with enough unconsumed stale completions waits on Condition 5; a remaining completion deficit also emits Condition 2. Unrecoverable execution failures retain `ERROR` precedence.
+
 ## 11. Policy Truth Table / Decision Matrix
 
 The following decision matrix defines the final verdict based on system inputs. A reviewer record with status `STALE` because it targets an older SHA yields overall `PENDING` while fresh review is required (case 7). Overall `STALE` instead identifies an evaluation whose snapshot changed during execution (case 8). These states must have separate tests.
