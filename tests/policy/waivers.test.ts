@@ -231,6 +231,204 @@ describe("parseMaintainerWaivers", () => {
     expect(waivers).toEqual([]);
   });
 
+  it("ignores HTML comment blocks and keeps their markers inert inside fences", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Hidden command`,
+            "-->",
+            "```",
+            "<!--",
+            "```",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Visible command`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("ignores waivers between HTML comment markers that do not start the line", () => {
+    const command = (reviewer: string, reason: string) =>
+      `/merge-verdict waive reviewer ${reviewer} sha ${HEAD_SHA} --reason ${reason}`;
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            `${command("before", "Shown before opener")} <!--`,
+            command("hidden", "Hidden command"),
+            "-->",
+            "- <!--",
+            command("listed", "Listed hidden"),
+            "--> <!--",
+            command("reopened", "Second comment"),
+            "-->",
+            `<!-- note --> ${command("visible", "After close")}`,
+          ].join("\n"),
+        }),
+        comment({
+          id: 101,
+          body: [
+            "<!-- closed -->",
+            command("afterline", "After a comment that ends the line"),
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["afterline", "before", "visible"]);
+  });
+
+  it("does not let an unterminated HTML marker inside a fence hide a later waiver", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "```",
+            "<!--",
+            `/merge-verdict waive reviewer fenced sha ${HEAD_SHA} --reason Fenced`,
+            "```",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason After fence`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("ignores a waiver after a blockquote line that opens an HTML comment", () => {
+    const command = (reviewer: string, reason: string) =>
+      `/merge-verdict waive reviewer ${reviewer} sha ${HEAD_SHA} --reason ${reason}`;
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "> <!-- draft",
+            "",
+            command("hidden", "Draft"),
+            "-->",
+            command("visible", "Shown"),
+          ].join("\n"),
+        }),
+        comment({
+          id: 104,
+          body: ["> ordinary quote", "", command("after-quote", "After an ordinary quote")].join(
+            "\n",
+          ),
+        }),
+        comment({
+          id: 105,
+          body: [
+            "> <!-- note -->",
+            "",
+            command("quote-closed", "After a comment that starts and ends on the quote"),
+          ].join("\n"),
+        }),
+        comment({
+          id: 106,
+          body: [
+            "<!--",
+            `> --> ${command("quoted-closer", "On the quoted closer")}`,
+            "",
+            command("after-quoted-closer", "After the quoted closer"),
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual([
+      "after-quote",
+      "after-quoted-closer",
+      "quote-closed",
+      "visible",
+    ]);
+  });
+
+  it("keeps an unterminated HTML comment closed through a blank line", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!-- draft",
+            "",
+            `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Still hidden`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers).toEqual([]);
+  });
+
+  it("does not let an HTML marker outside a fence expose a command inside the fence", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "`<!--`",
+            "```",
+            `--> /merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Fenced`,
+            "```",
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason After fence`,
+          ].join("\n"),
+        }),
+        comment({
+          id: 102,
+          body: [
+            "<!--",
+            "```",
+            `/merge-verdict waive reviewer also-hidden sha ${HEAD_SHA} --reason Inside later fence`,
+            "-->",
+            "```",
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("keeps a comment reopened after its closer when spaces precede the next opener", () => {
+    const command = (reviewer: string, reason: string) =>
+      `/merge-verdict waive reviewer ${reviewer} sha ${HEAD_SHA} --reason ${reason}`;
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            "-->    <!--",
+            command("hidden", "Hidden"),
+            "-->",
+            command("visible", "Shown"),
+          ].join("\n"),
+        }),
+        comment({
+          id: 103,
+          body: [
+            "<!--",
+            `--> ${command("before", "Shown before the reopened comment")} <!--`,
+            command("after-open", "Hidden by the reopened comment"),
+            "-->",
+            command("after", "Shown after the second closer"),
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["after", "before", "visible"]);
+  });
+
   it("does not trap fence state on inline backticks or indented fence markers", () => {
     const waivers = parseMaintainerWaivers(
       [
