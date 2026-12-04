@@ -269,11 +269,18 @@ describe("parseMaintainerWaivers", () => {
             `<!-- note --> ${command("visible", "After close")}`,
           ].join("\n"),
         }),
+        comment({
+          id: 101,
+          body: [
+            "<!-- closed -->",
+            command("afterline", "After a comment that ends the line"),
+          ].join("\n"),
+        }),
       ],
       HEAD_SHA,
     );
 
-    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["before", "visible"]);
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["afterline", "before", "visible"]);
   });
 
   it("does not let an unterminated HTML marker inside a fence hide a later waiver", () => {
