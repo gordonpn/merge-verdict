@@ -1947,25 +1947,35 @@ describe("runAction end-to-end orchestration", () => {
     expect(readFileSync(summaryFile, "utf8")).toContain("SKIPPED_SELF_EVENT");
   });
 
-  it("publishes the authoritative check on the evaluated SHA", async () => {
-    const checks = createChecksFixture();
-    const result = await runAction({
-      env: baseEnv(),
-      collector: { collectPullRequest: vi.fn().mockResolvedValue(createPullRequestFixture()) },
-      checksClient: checks.client,
-      codeEvidenceSatisfied: true,
-      now: fixedNow,
-    });
-    expect(result.verdict).toBe("PASS");
-    expect(checks.createCheckRun).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: "merge-verdict",
-        headSha: createPullRequestFixture().headSha,
-        status: "completed",
-        conclusion: "success",
-      }),
-    );
-  });
+  it.each(["merge-verdict", "custom-verdict"])(
+    "publishes %s on the evaluated SHA",
+    async (name) => {
+      const checks = createChecksFixture();
+      const fixture = createPullRequestFixture();
+      const configured = createPullRequestFixture({
+        policyContent: fixture.policyContent.replace(
+          "required_check: merge-verdict",
+          `required_check: ${name}`,
+        ),
+      });
+      const result = await runAction({
+        env: baseEnv(),
+        collector: { collectPullRequest: vi.fn().mockResolvedValue(configured) },
+        checksClient: checks.client,
+        codeEvidenceSatisfied: true,
+        now: fixedNow,
+      });
+      expect(result.verdict).toBe("PASS");
+      expect(checks.createCheckRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name,
+          headSha: createPullRequestFixture().headSha,
+          status: "completed",
+          conclusion: "success",
+        }),
+      );
+    },
+  );
 
   it.each([
     ["PENDING", "in_progress", null],
@@ -2139,6 +2149,27 @@ describe("runAction end-to-end orchestration", () => {
     expect(result.exitCode).toBe(1);
     expect(result.summary).toContain("Check publication failed");
     expect(parseGitHubOutputFile(readFileSync(outputFile, "utf8")).verdict).toBe("ERROR");
+  });
+
+  it("publishes a blocking error under the configured name after publication fails", async () => {
+    const checks = createChecksFixture();
+    checks.createCheckRun.mockRejectedValueOnce(new Error("temporary publication failure"));
+    const fixture = createPullRequestFixture({
+      policyContent: "approval:\n  required_check: custom-verdict\n",
+    });
+
+    const result = await runAction({
+      env: baseEnv(),
+      collector: { collectPullRequest: vi.fn().mockResolvedValue(fixture) },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+      now: fixedNow,
+    });
+
+    expect(result.verdict).toBe("ERROR");
+    expect(checks.createCheckRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "custom-verdict", conclusion: "failure" }),
+    );
   });
 
   it("publishes bounded pre-snapshot errors using only an authenticated target head", async () => {
