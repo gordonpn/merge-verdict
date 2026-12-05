@@ -2006,6 +2006,42 @@ describe("runAction end-to-end orchestration", () => {
     expect(readFileSync(summaryFile, "utf8")).toContain("SKIPPED_SELF_EVENT");
   });
 
+  it("does not publish when the PR no longer matches its queued head", async () => {
+    const checks = createChecksFixture();
+    const collectPullRequest = vi.fn();
+
+    const result = await runAction({
+      env: baseEnv({ MERGE_VERDICT_LOCKED_HEAD_SHA: "f".repeat(40) }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      now: fixedNow,
+    });
+
+    expect(result.verdict).toBe("ERROR");
+    expect(collectPullRequest).not.toHaveBeenCalled();
+    expect(checks.createCheckRun).not.toHaveBeenCalled();
+    expect(checks.updateCheckRun).not.toHaveBeenCalled();
+  });
+
+  it("does not publish when collection observes a different head from the locked head", async () => {
+    const checks = createChecksFixture();
+    const collectPullRequest = vi
+      .fn()
+      .mockResolvedValue(createPullRequestFixture({ headSha: "f".repeat(40) }));
+
+    const result = await runAction({
+      env: baseEnv({ MERGE_VERDICT_LOCKED_HEAD_SHA: createPullRequestFixture().headSha }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      now: fixedNow,
+    });
+
+    expect(result.verdict).toBe("ERROR");
+    expect(collectPullRequest).toHaveBeenCalledOnce();
+    expect(checks.createCheckRun).not.toHaveBeenCalled();
+    expect(checks.updateCheckRun).not.toHaveBeenCalled();
+  });
+
   it.each(["merge-verdict", "custom-verdict"])(
     "publishes %s on the evaluated SHA",
     async (name) => {

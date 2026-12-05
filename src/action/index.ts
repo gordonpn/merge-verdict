@@ -1004,9 +1004,18 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       trustedHeadSha = null;
       throw new Error("Authenticated pull request response did not contain a valid head SHA.");
     }
+    const lockedHeadSha = env.MERGE_VERDICT_LOCKED_HEAD_SHA;
+    if (lockedHeadSha !== undefined && lockedHeadSha !== trustedHeadSha) {
+      trustedHeadSha = null;
+      throw new Error("Pull request head changed while waiting for the publication lock.");
+    }
     failFast = parseBooleanInput(getActionInput("fail-fast", env), false);
     collector = options.collector ?? (options.createCollector ?? createGitHubCollector)(token);
     initialPrData = await collector.collectPullRequest(collectInput);
+    if (lockedHeadSha !== undefined && initialPrData.headSha !== lockedHeadSha) {
+      trustedHeadSha = null;
+      throw new Error("Collected pull request head does not match the publication lock.");
+    }
     config = parseConfig(initialPrData.policyContent);
     checkName = config.approval.requiredCheck;
     snapshot = buildSnapshot(
