@@ -75,12 +75,22 @@ function normalizeWaiverTargetId(targetType: WaiverTargetType, rawTargetId: stri
   return `${rawTargetId.slice(0, slashIndex).toLowerCase()}/${rawTargetId.slice(slashIndex + 1)}`;
 }
 
-/** Visible text on a line, and whether an HTML comment remains open after it. */
+/**
+ * Visible text on a line, and whether an HTML comment remains open after it.
+ * An opener inside a single-line matched backtick span is literal; comment contents are raw.
+ */
 function consumeHtmlComments(line: string): { readonly visible: string; readonly open: boolean } {
   let visible = "";
   let index = 0;
   while (index < line.length) {
-    const openAt = line.indexOf("<!--", index);
+    const remainder = line.slice(index);
+    const relativeOpenAt = indexOfMarkerOutsideSpans(
+      remainder,
+      "<!--",
+      0,
+      inlineCodeSpanRanges(remainder),
+    );
+    const openAt = relativeOpenAt === -1 ? -1 : index + relativeOpenAt;
     if (openAt === -1) {
       return { visible: visible + line.slice(index), open: false };
     }
@@ -92,6 +102,73 @@ function consumeHtmlComments(line: string): { readonly visible: string; readonly
     index = closeAt + 3;
   }
   return { visible, open: false };
+}
+
+/** Inclusive-exclusive ranges of single-line backtick spans. An unclosed run stays literal. */
+function inlineCodeSpanRanges(line: string): readonly (readonly [number, number])[] {
+  const ranges: Array<readonly [number, number]> = [];
+  let index = 0;
+  while (index < line.length) {
+    if (line.charAt(index) !== "`") {
+      index += 1;
+      continue;
+    }
+    let backslashes = 0;
+    for (let cursor = index - 1; cursor >= 0 && line.charAt(cursor) === "\\"; cursor--) {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 1) {
+      index += 1;
+      continue;
+    }
+    const openStart = index;
+    while (index < line.length && line.charAt(index) === "`") {
+      index += 1;
+    }
+    const runLength = index - openStart;
+    let cursor = index;
+    let closeStart = -1;
+    while (cursor < line.length) {
+      if (line.charAt(cursor) !== "`") {
+        cursor += 1;
+        continue;
+      }
+      const candidate = cursor;
+      while (cursor < line.length && line.charAt(cursor) === "`") {
+        cursor += 1;
+      }
+      if (cursor - candidate === runLength) {
+        closeStart = candidate;
+        break;
+      }
+    }
+    if (closeStart === -1) {
+      continue;
+    }
+    ranges.push([openStart, closeStart + runLength]);
+    index = closeStart + runLength;
+  }
+  return ranges;
+}
+
+function indexOfMarkerOutsideSpans(
+  line: string,
+  marker: string,
+  fromIndex: number,
+  spans: readonly (readonly [number, number])[],
+): number {
+  let index = fromIndex;
+  while (true) {
+    const at = line.indexOf(marker, index);
+    if (at === -1) {
+      return -1;
+    }
+    const insideSpan = spans.some(([start, end]) => at >= start && at < end);
+    if (!insideSpan) {
+      return at;
+    }
+    index = at + 1;
+  }
 }
 
 function parseWaiverCommand(line: string): {
@@ -303,6 +380,8 @@ function isNewerCandidate(
  * Comment markers are scanned in order. An unclosed marker hides the rest of the comment.
  * A command after the closing marker still applies.
  * A fence stays opaque: markers inside it do not open or close a comment.
+ * Fence-like lines inside an open comment do not start a fence, so the closer still ends it.
+ * A `<!--` inside a single-line backtick span does not open a comment; comment contents are raw.
  * A blockquote line can open a comment, and that comment still hides later commands.
  */
 export function parseMaintainerWaivers(
@@ -333,7 +412,7 @@ export function parseMaintainerWaivers(
     let listColumns: number[] = [];
     let inBlockquote = false;
     let inHtmlComment = false;
-    const lines = comment.body.split(/\r?\n/);
+    const lines = comment.body.split(/\r\n|\r|\n/);
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
       let rawLine = lines[lineIndex] ?? "";
@@ -353,14 +432,6 @@ export function parseMaintainerWaivers(
         continue;
       }
       if (inHtmlComment) {
-        const openingFence = detectOpeningFence(rawLine, listColumns[listColumns.length - 1] ?? 0);
-        if (openingFence !== null) {
-          inBlockquote = false;
-          activeFenceChar = openingFence.char;
-          activeFenceLength = openingFence.length;
-          activeFenceIndent = openingFence.indent;
-          continue;
-        }
         const openedOnQuote = rawLine.trim().startsWith(">");
         const closeAt = rawLine.indexOf("-->");
         if (closeAt === -1) continue;

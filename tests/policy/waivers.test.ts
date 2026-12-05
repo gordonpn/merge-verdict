@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { GitHubConversationComment } from "../../src/collector/github-collector.js";
 import {
@@ -282,6 +283,79 @@ describe("parseMaintainerWaivers", () => {
 
     expect(waivers.map((waiver) => waiver.targetId)).toEqual(["afterline", "before", "visible"]);
   });
+
+  it("honors an HTML comment closer when a fence-like line sits inside the comment", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            "```",
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Example`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("honors the first closer in raw HTML even when backticks surround it", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            "`-->`",
+            `/merge-verdict waive reviewer after-first sha ${HEAD_SHA} --reason After first closer`,
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason After real closer`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["after-first", "visible"]);
+  });
+
+  it.each(["\n", "\r\n", "\r"])(
+    "keeps escaped-backtick comments hidden with %j endings",
+    (ending) => {
+      const body = readFileSync(
+        new URL("../fixtures/waivers/escaped-backticks.md", import.meta.url),
+        "utf8",
+      ).replaceAll("\n", ending);
+      const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+      expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+    },
+  );
+
+  it.each(["\n", "\r\n", "\r"])(
+    "does not join single-line code spans across %j endings",
+    (ending) => {
+      const body = readFileSync(
+        new URL("../fixtures/waivers/comment-line-endings.md", import.meta.url),
+        "utf8",
+      ).replaceAll("\n", ending);
+      const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+      expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+    },
+  );
+
+  it.each(["even-backslashes", "code-span-backslash-closer", "raw-inline-comment"])(
+    "honors comment precedence in %s",
+    (fixture) => {
+      const body = readFileSync(
+        new URL(`../fixtures/waivers/${fixture}.md`, import.meta.url),
+        "utf8",
+      );
+      const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+      expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+    },
+  );
 
   it("does not let an unterminated HTML marker inside a fence hide a later waiver", () => {
     const waivers = parseMaintainerWaivers(
