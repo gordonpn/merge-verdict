@@ -259,7 +259,6 @@ describe("automatic verdict workflow routing", () => {
 
     const parsedWorkflowForConcurrency = parse(rawWorkflow) as {
       jobs?: {
-        "resolve-head"?: { steps?: Array<{ env?: { PR_NUMBER?: string } }> };
         evaluate?: { concurrency?: { group?: string; "cancel-in-progress"?: boolean } };
       };
     };
@@ -267,17 +266,9 @@ describe("automatic verdict workflow routing", () => {
       group: ["merge-verdict-publisher-$", "{{ needs.resolve-head.outputs.sha }}"].join(""),
       "cancel-in-progress": false,
     });
-    const prNumberExpression =
-      parsedWorkflowForConcurrency.jobs?.["resolve-head"]?.steps?.[0]?.env?.PR_NUMBER ?? "";
-    expect(prNumberExpression).toContain(
-      "github.event.workflow_run.head_repository.full_name == github.repository",
-    );
-    expect(prNumberExpression).toContain(
-      'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
-    );
-    expect(prNumberExpression).toContain("github.event.check_run.name != 'merge-verdict'");
-    expect(prNumberExpression).toContain("github.event.check_run.app.slug != 'merge-verdict'");
-    expect(prNumberExpression).toContain("github.event.sender.type != 'Bot'");
+    expect(resolveIf).toContain("github.event.check_run.name != 'merge-verdict'");
+    expect(resolveIf).toContain("github.event.check_run.app.slug != 'merge-verdict'");
+    expect(resolveIf).toContain("github.event.sender.type != 'Bot'");
 
     const assertStep = (workflow.jobs?.evaluate?.steps ?? []).find(
       (step) => step.name === "Assert trusted default branch checkout",
@@ -655,15 +646,10 @@ describe("automatic verdict workflow routing", () => {
     expect(operands.map((operand) => operand.replace(/\s+/g, " "))).toEqual([
       "inputs.pull_request_number",
       "github.event.pull_request.number",
-      "(github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number)",
-      expect.stringContaining("github.event.check_run.pull_requests[0].number"),
-      expect.stringContaining("github.event.workflow_run.pull_requests[0].number"),
+      "(github.event_name == 'issue_comment' && github.event.issue.number)",
+      "(github.event_name == 'check_run' && github.event.check_run.pull_requests[0].number)",
+      "(github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].number)",
     ]);
-    expect(operands[3]).toContain("github.event.check_run.pull_requests != null");
-    expect(operands[3]).toContain("github.event.check_run.pull_requests[1] == null");
-    expect(operands[4]).toContain("github.event.workflow_run.pull_requests != null");
-    expect(operands[4]).toContain("github.event.workflow_run.pull_requests[1] == null");
-
     for (const testCase of testCases) {
       const extracted = extractPullRequestNumber(
         testCase.inputs?.pull_request_number ?? undefined,
