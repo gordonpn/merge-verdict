@@ -1013,6 +1013,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     collector = options.collector ?? (options.createCollector ?? createGitHubCollector)(token);
     initialPrData = await collector.collectPullRequest(collectInput);
     if (lockedHeadSha !== undefined && initialPrData.headSha !== lockedHeadSha) {
+      trustedHeadSha = null;
       throw new Error("Collected pull request head does not match the publication lock.");
     }
     config = parseConfig(initialPrData.policyContent);

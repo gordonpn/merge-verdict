@@ -49,8 +49,15 @@ Without concurrency protection, this generates 11 concurrent workflow executions
 The manual workflow resolves the target PR's current head before queuing the
 evaluation job. The job uses `merge-verdict-publisher-<head SHA>` as its
 repository-scoped concurrency group. It does not cancel active jobs. GitHub
-may replace a pending evaluation with a newer one for the same SHA. Different
-SHAs use separate groups.
+may replace a pending evaluation with a newer one for the same SHA, including
+an evaluation for a sibling PR. Check the dispatch's Actions run for cancellation
+and redispatch any evaluation you still need. Different SHAs use separate groups.
+
+Before switching concurrency groups, let queued and active runs using the
+previous group finish, and stop dispatching against refs with the previous
+workflow. GitHub does not coordinate jobs across the two group names.
+The head resolver retries HTTP 429 and 5xx responses twice. If resolution still
+fails, see the resolver log and redispatch once access or availability recovers.
 
 The action verifies that the authenticated PR head and the collected head
 match the queued SHA. If the PR moves while queued, dispatch again for its

@@ -29,9 +29,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pull_request_number }}
         run: |
-          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
-          sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)"
-          [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Expected a canonical positive pull request number."
+            exit 1
+          fi
+          for delay in 1 2 0; do
+            if sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha 2>&1)"; then
+              break
+            fi
+            if [[ "$delay" == 0 || ! "$sha" =~ \(HTTP\ (429|5[0-9][0-9])\) ]]; then
+              printf '%s\n' "$sha" >&2
+              echo "::error::Unable to resolve the PR head. Verify PR access or redispatch after GitHub recovers."
+              exit 1
+            fi
+            sleep "$delay"
+          done
+          if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::GitHub did not return a valid pull request head SHA."
+            exit 1
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   evaluate:
