@@ -112,6 +112,19 @@ describe("assert-default-branch script", () => {
     },
   );
 
+  it("rejects an empty default branch before accepting a matching checkout", () => {
+    const directory = createCleanRepository();
+
+    const result = spawnSync("bash", [scriptPath], {
+      cwd: directory,
+      encoding: "utf8",
+      env: { ...process.env, DEFAULT_BRANCH: "", EXPECTED_REPOSITORY: "gordonpn/merge-verdict" },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Default branch argument is required");
+  });
+
   it("requires a trusted expected repository even when refs match", () => {
     const directory = createCleanRepository();
 

@@ -1,5 +1,5 @@
 # Retained for advanced CodeQL customization. Disable when repository default setup is active.
-name: codeql
+name: CodeQL
 
 on:
   pull_request:
