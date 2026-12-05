@@ -59,6 +59,194 @@ function reviewer(value: Fixture) {
 }
 
 describe("evaluatePolicy decision matrix", () => {
+  it("retains stale reasons alongside unrecoverable execution errors", () => {
+    const value = input();
+    value.config.requiredReviewers = [];
+    value.config.requiredReviewerGroups = [
+      { name: "mixed", reviewers: ["reviewer", "fallback", "pending"], minCompleted: 2 },
+    ];
+    const original = reviewer(value);
+    original.status = "FAILED";
+    value.snapshot.reviewers.fallback = { ...original, reviewerId: "fallback" };
+    value.snapshot.reviewers.pending = {
+      ...original,
+      reviewerId: "pending",
+      status: "PENDING",
+      isFresh: false,
+      evaluatedCommitSha: "older",
+    };
+
+    const result = evaluatePolicy(value);
+
+    expect(result.verdict).toBe("ERROR");
+    expect(result.reasons).toEqual([
+      { condition: 2, outcome: "ERROR", code: "REVIEWER_EXECUTION_FAILED", subject: "fallback" },
+      { condition: 2, outcome: "ERROR", code: "REVIEWER_EXECUTION_FAILED", subject: "reviewer" },
+      { condition: 5, outcome: "PENDING", code: "REVIEWER_GROUP_STALE", subject: "mixed" },
+    ]);
+  });
+
+  it("evaluates overlapping pools independently with deterministic group ordering", () => {
+    const value = input();
+    value.config.requiredReviewers = [];
+    value.config.requiredReviewerGroups = [
+      { name: "z", reviewers: ["reviewer"], minCompleted: 1 },
+      { name: "a", reviewers: ["reviewer"], minCompleted: 1 },
+      { reviewers: ["reviewer"], minCompleted: 1 },
+    ];
+
+    const result = evaluatePolicy(value);
+
+    expect(result.verdict).toBe("PASS");
+    expect(result.reasons).toEqual([]);
+  });
+
+  it("uses only the exemptions needed for a group and never repeats strict failure reasons", () => {
+    const value = input();
+    value.config.allowAdvisoryExemptions = true;
+    value.config.requiredReviewers = [];
+    value.config.requiredReviewerGroups = [
+      { reviewers: ["reviewer", "fallback"], minCompleted: 1 },
+    ];
+    const original = reviewer(value);
+    original.status = "RATE_LIMITED";
+    original.verdict = "NONE";
+    original.rateLimitedAt = "2026-11-10T00:00:00Z";
+    value.snapshot.reviewers.fallback = { ...original, reviewerId: "fallback" };
+
+    expect(evaluatePolicy(value)).toMatchObject({
+      verdict: "PASS",
+      exemptedReviewerIds: ["fallback"],
+    });
+
+    value.config.requiredReviewers = ["reviewer"];
+    original.status = "FAILED";
+    const fallback = value.snapshot.reviewers.fallback;
+    if (!fallback) throw new Error("Fixture requires fallback");
+    fallback.status = "FAILED";
+    const failed = evaluatePolicy(value);
+    expect(failed.verdict).toBe("ERROR");
+    expect(
+      failed.reasons
+        .filter((reason) => reason.code === "REVIEWER_EXECUTION_FAILED")
+        .map((reason) => reason.subject),
+    ).toEqual(["reviewer", "fallback"]);
+  });
+
+  it.each(["missing", "pending"])(
+    "counts a waived stale group member once with %s fallback",
+    (fallback) => {
+      const value = input();
+      const sha = "a".repeat(40);
+      value.snapshot.headSha = sha;
+      value.finalSnapshot.headSha = sha;
+      check(value).commitSha = sha;
+      value.config.requiredReviewers = [];
+      value.config.requiredReviewerGroups = [
+        { name: "pair", reviewers: ["reviewer", "fallback"], minCompleted: 2 },
+      ];
+      const original = reviewer(value);
+      original.isFresh = false;
+      original.evaluatedCommitSha = "older";
+      if (fallback === "pending")
+        value.snapshot.reviewers.fallback = {
+          ...original,
+          reviewerId: "fallback",
+          status: "PENDING",
+          isFresh: true,
+          evaluatedCommitSha: sha,
+          verdict: "NONE",
+        };
+      const waiver: MaintainerWaiver = {
+        targetType: "reviewer",
+        targetId: "reviewer",
+        headSha: sha,
+        actor: "owner",
+        authorAssociation: "OWNER",
+        reason: "Accepted stale evidence",
+        commentId: 901,
+        createdAt: "2026-11-11T00:00:00Z",
+      };
+
+      const result = evaluatePolicy({ ...value, waivers: [waiver] });
+
+      expect(result.verdict).toBe("PENDING");
+      expect(result.reasons).toContainEqual({
+        condition: 2,
+        outcome: "PENDING",
+        code: "REVIEWER_GROUP_INCOMPLETE",
+        subject: "pair",
+      });
+      expect(result.appliedWaivers).toEqual([waiver]);
+    },
+  );
+
+  it("lets one waived stale member satisfy a group quorum", () => {
+    const value = input();
+    const sha = "a".repeat(40);
+    value.snapshot.headSha = sha;
+    value.finalSnapshot.headSha = sha;
+    check(value).commitSha = sha;
+    value.config.requiredReviewers = [];
+    value.config.requiredReviewerGroups = [
+      { name: "pair", reviewers: ["reviewer"], minCompleted: 1 },
+    ];
+    const original = reviewer(value);
+    original.status = "COMPLETED";
+    original.isFresh = false;
+    original.evaluatedCommitSha = "older";
+    original.verdict = "APPROVE";
+    const waiver: MaintainerWaiver = {
+      targetType: "reviewer",
+      targetId: "reviewer",
+      headSha: sha,
+      actor: "owner",
+      authorAssociation: "OWNER",
+      reason: "Accepted stale evidence",
+      commentId: 902,
+      createdAt: "2026-11-11T00:00:00Z",
+    };
+
+    const result = evaluatePolicy({ ...value, waivers: [waiver] });
+
+    expect(result.verdict).toBe("PASS");
+    expect(result.reasons).toEqual([]);
+    expect(result.appliedWaivers).toEqual([waiver]);
+  });
+
+  it("applies one waiver when a stale CHANGES_REQUESTED member is both required and consumed for quorum", () => {
+    const value = input();
+    const sha = "b".repeat(40);
+    value.snapshot.headSha = sha;
+    value.finalSnapshot.headSha = sha;
+    check(value).commitSha = sha;
+    value.config.requiredReviewers = ["reviewer"];
+    value.config.requiredReviewerGroups = [
+      { name: "pair", reviewers: ["reviewer"], minCompleted: 1 },
+    ];
+    const original = reviewer(value);
+    original.status = "COMPLETED";
+    original.isFresh = false;
+    original.evaluatedCommitSha = "older";
+    original.verdict = "CHANGES_REQUESTED";
+    const waiver: MaintainerWaiver = {
+      targetType: "reviewer",
+      targetId: "reviewer",
+      headSha: sha,
+      actor: "owner",
+      authorAssociation: "OWNER",
+      reason: "Accepted the stale request changes",
+      commentId: 903,
+      createdAt: "2026-11-11T00:00:00Z",
+    };
+
+    const result = evaluatePolicy({ ...value, waivers: [waiver] });
+
+    expect(result.verdict).toBe("PASS");
+    expect(result.reasons).toEqual([]);
+    expect(result.appliedWaivers).toEqual([waiver]);
+  });
+
   it("reevaluates a timeout deadline with unchanged evidence fingerprints", () => {
     const value = input();
     value.config.allowAdvisoryExemptions = true;
@@ -1140,6 +1328,157 @@ describe("rate-limit timeout exemptions", () => {
     const botEval = evaluatePolicy({ ...rejectedBotWaiver, waivers: [invalidActorWaiver] });
     expect(botEval.verdict).toBe("FAIL");
     expect(botEval.appliedWaivers).toEqual([]);
+  });
+
+  it("satisfies Conditions 2 and 5 when fallback reviewer group quorum is met without bypassing findings or CHANGES_REQUESTED", () => {
+    const sha = "e".repeat(40);
+    const makeGroupInput = (minCompleted = 1) => {
+      const value = input();
+      value.config.requiredReviewers = [];
+      value.config.requiredReviewerGroups = [
+        { name: "ai-quorum", reviewers: ["coderabbitai", "deepseek-review"], minCompleted },
+      ];
+      value.snapshot.headSha = sha;
+      check(value).commitSha = sha;
+      value.snapshot.reviewers = {
+        coderabbitai: {
+          reviewerId: "coderabbitai",
+          reviewerName: "CodeRabbit",
+          status: "RATE_LIMITED",
+          evaluatedCommitSha: sha,
+          isFresh: false,
+          verdict: "NONE",
+          rateLimitedAt: "2026-11-11T00:00:00Z",
+          findings: [],
+          checkRunConclusion: "neutral",
+        },
+        "deepseek-review": {
+          reviewerId: "deepseek-review",
+          reviewerName: "DeepSeek Review",
+          status: "COMPLETED",
+          evaluatedCommitSha: sha,
+          isFresh: true,
+          verdict: "APPROVE",
+          findings: [],
+          checkRunConclusion: "success",
+        },
+      };
+      value.finalSnapshot.headSha = sha;
+      return value;
+    };
+
+    // Fallback DeepSeek completes while CodeRabbit is RATE_LIMITED -> quorum 1/1 passes.
+    const satisfied = makeGroupInput(1);
+    expect(evaluatePolicy(satisfied)).toMatchObject({
+      verdict: "PASS",
+      reasons: [],
+      exemptedReviewerIds: [],
+    });
+
+    // minCompleted: 2 stays PENDING with REVIEWER_GROUP_INCOMPLETE when only 1 completed.
+    const unmetQuorum = makeGroupInput(2);
+    const unmetEval = evaluatePolicy(unmetQuorum);
+    expect(unmetEval.verdict).toBe("PENDING");
+    expect(unmetEval.reasons).toContainEqual({
+      condition: 2,
+      outcome: "PENDING",
+      code: "REVIEWER_GROUP_INCOMPLETE",
+      subject: "ai-quorum",
+    });
+
+    // Stale fallback with minCompleted: 2 emits REVIEWER_GROUP_STALE on Condition 5.
+    const staleFallback = makeGroupInput(2);
+    const rabbit = staleFallback.snapshot.reviewers.coderabbitai;
+    if (rabbit) {
+      rabbit.status = "COMPLETED";
+      rabbit.evaluatedCommitSha = "f".repeat(40);
+      rabbit.isFresh = false;
+    }
+    const staleEval = evaluatePolicy(staleFallback);
+    expect(staleEval.verdict).toBe("PENDING");
+    expect(staleEval.reasons).toEqual([
+      {
+        condition: 5,
+        outcome: "PENDING",
+        code: "REVIEWER_GROUP_STALE",
+        subject: "ai-quorum",
+      },
+    ]);
+
+    // Active CHANGES_REQUESTED on another group member still fails Condition 4 even when fallback passes.
+    const conflictingDecision = makeGroupInput(1);
+    if (conflictingDecision.snapshot.reviewers.coderabbitai) {
+      conflictingDecision.snapshot.reviewers.coderabbitai.verdict = "CHANGES_REQUESTED";
+    }
+    const decisionEval = evaluatePolicy(conflictingDecision);
+    expect(decisionEval.verdict).toBe("FAIL");
+    expect(decisionEval.reasons).toContainEqual({
+      condition: 4,
+      outcome: "FAIL",
+      code: "CHANGES_REQUESTED",
+      subject: "coderabbitai",
+    });
+
+    // Quorum satisfied via rate-limit exemption when no fallback completed.
+    const exemptedGroup = makeGroupInput(1);
+    exemptedGroup.config.allowAdvisoryExemptions = true;
+    exemptedGroup.config.rateLimitTimeoutMinutes = 30;
+    exemptedGroup.snapshot.capturedAt = "2026-11-11T00:35:00Z";
+    if (exemptedGroup.snapshot.reviewers.coderabbitai) {
+      exemptedGroup.snapshot.reviewers.coderabbitai.rateLimitedAt = "2026-11-11T00:00:00Z";
+    }
+    if (exemptedGroup.snapshot.reviewers["deepseek-review"]) {
+      exemptedGroup.snapshot.reviewers["deepseek-review"].status = "PENDING";
+      exemptedGroup.snapshot.reviewers["deepseek-review"].isFresh = false;
+      exemptedGroup.snapshot.reviewers["deepseek-review"].verdict = "NONE";
+    }
+    expect(evaluatePolicy(exemptedGroup)).toMatchObject({
+      verdict: "PASS",
+      exemptedReviewerIds: ["coderabbitai"],
+    });
+
+    // Recoverable failure (1 FAILED out of 2 for minCompleted: 1) waits PENDING, not ERROR.
+    const recoverable = makeGroupInput(1);
+    if (recoverable.snapshot.reviewers.coderabbitai) {
+      recoverable.snapshot.reviewers.coderabbitai.status = "FAILED";
+    }
+    if (recoverable.snapshot.reviewers["deepseek-review"]) {
+      recoverable.snapshot.reviewers["deepseek-review"].status = "PENDING";
+      recoverable.snapshot.reviewers["deepseek-review"].isFresh = false;
+      recoverable.snapshot.reviewers["deepseek-review"].verdict = "NONE";
+    }
+    expect(evaluatePolicy(recoverable)).toMatchObject({
+      verdict: "PENDING",
+      reasons: [
+        {
+          condition: 2,
+          outcome: "PENDING",
+          code: "REVIEWER_GROUP_INCOMPLETE",
+          subject: "ai-quorum",
+        },
+        {
+          condition: 5,
+          outcome: "PENDING",
+          code: "REVIEWER_GROUP_STALE",
+          subject: "ai-quorum",
+        },
+      ],
+    });
+
+    // Unrecoverable failures leaving fewer than minCompleted non-FAILED members fail with ERROR.
+    const unrecoverable = makeGroupInput(1);
+    if (unrecoverable.snapshot.reviewers.coderabbitai) {
+      unrecoverable.snapshot.reviewers.coderabbitai.status = "FAILED";
+    }
+    if (unrecoverable.snapshot.reviewers["deepseek-review"]) {
+      unrecoverable.snapshot.reviewers["deepseek-review"].status = "FAILED";
+    }
+    const errorEval = evaluatePolicy(unrecoverable);
+    expect(errorEval.verdict).toBe("ERROR");
+    expect(errorEval.reasons.map((r) => [r.code, r.subject])).toEqual([
+      ["REVIEWER_EXECUTION_FAILED", "coderabbitai"],
+      ["REVIEWER_EXECUTION_FAILED", "deepseek-review"],
+    ]);
   });
 
   it("short-circuits long-window rate limits earlier than burst rate limits when configured", () => {

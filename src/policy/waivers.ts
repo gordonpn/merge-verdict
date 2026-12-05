@@ -75,6 +75,25 @@ function normalizeWaiverTargetId(targetType: WaiverTargetType, rawTargetId: stri
   return `${rawTargetId.slice(0, slashIndex).toLowerCase()}/${rawTargetId.slice(slashIndex + 1)}`;
 }
 
+/** Visible text on a line, and whether an HTML comment remains open after it. */
+function consumeHtmlComments(line: string): { readonly visible: string; readonly open: boolean } {
+  let visible = "";
+  let index = 0;
+  while (index < line.length) {
+    const openAt = line.indexOf("<!--", index);
+    if (openAt === -1) {
+      return { visible: visible + line.slice(index), open: false };
+    }
+    visible += line.slice(index, openAt);
+    const closeAt = line.indexOf("-->", openAt + 4);
+    if (closeAt === -1) {
+      return { visible, open: true };
+    }
+    index = closeAt + 3;
+  }
+  return { visible, open: false };
+}
+
 function parseWaiverCommand(line: string): {
   readonly targetType: WaiverTargetType;
   readonly targetId: string;
@@ -280,7 +299,11 @@ function isNewerCandidate(
 
 /**
  * Extracts authorized maintainer waivers matching the current PR head SHA from conversation comments.
- * Commands inside Markdown fenced code blocks or blockquotes are ignored.
+ * Commands inside Markdown code blocks, blockquotes, or HTML comment blocks are ignored.
+ * Comment markers are scanned in order. An unclosed marker hides the rest of the comment.
+ * A command after the closing marker still applies.
+ * A fence stays opaque: markers inside it do not open or close a comment.
+ * A blockquote line can open a comment, and that comment still hides later commands.
  */
 export function parseMaintainerWaivers(
   comments: readonly GitHubConversationComment[],
@@ -309,19 +332,19 @@ export function parseMaintainerWaivers(
     // shortcut: list markers themselves still require spaces, upgrade if a tab-indented marker hides a live waiver inside a rendered fence
     let listColumns: number[] = [];
     let inBlockquote = false;
+    let inHtmlComment = false;
     const lines = comment.body.split(/\r?\n/);
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-      const rawLine = lines[lineIndex] ?? "";
-      const trimmed = rawLine.trim();
-      const isTabIndented = /^ {0,3}\t/.test(rawLine);
-      const leadingSpaces = /^ */.exec(rawLine)?.[0].length ?? 0;
+      let rawLine = lines[lineIndex] ?? "";
       if (activeFenceLength > 0) {
+        const fenceTrimmed = rawLine.trim();
+        const fenceLeadingSpaces = /^ */.exec(rawLine)?.[0].length ?? 0;
         const isClosingFence =
           !/^[ \t]*\t/.test(rawLine) &&
-          leadingSpaces <= activeFenceIndent + 3 &&
-          trimmed.length >= activeFenceLength &&
-          [...trimmed].every((character) => character === activeFenceChar);
+          fenceLeadingSpaces <= activeFenceIndent + 3 &&
+          fenceTrimmed.length >= activeFenceLength &&
+          [...fenceTrimmed].every((character) => character === activeFenceChar);
         if (isClosingFence) {
           activeFenceChar = "";
           activeFenceLength = 0;
@@ -329,6 +352,29 @@ export function parseMaintainerWaivers(
         }
         continue;
       }
+      if (inHtmlComment) {
+        const openingFence = detectOpeningFence(rawLine, listColumns[listColumns.length - 1] ?? 0);
+        if (openingFence !== null) {
+          inBlockquote = false;
+          activeFenceChar = openingFence.char;
+          activeFenceLength = openingFence.length;
+          activeFenceIndent = openingFence.indent;
+          continue;
+        }
+        const openedOnQuote = rawLine.trim().startsWith(">");
+        const closeAt = rawLine.indexOf("-->");
+        if (closeAt === -1) continue;
+        const consumedRemainder = consumeHtmlComments(rawLine.slice(closeAt + 3));
+        inHtmlComment = consumedRemainder.open;
+        if (openedOnQuote) {
+          inBlockquote = true;
+          listColumns = [];
+          continue;
+        }
+        rawLine = consumedRemainder.visible;
+      }
+      const trimmed = rawLine.trim();
+      const isTabIndented = /^ {0,3}\t/.test(rawLine);
 
       if (trimmed.length === 0) {
         inBlockquote = false;
@@ -338,6 +384,8 @@ export function parseMaintainerWaivers(
       if (trimmed.startsWith(">")) {
         inBlockquote = true;
         listColumns = [];
+        const consumedQuote = consumeHtmlComments(trimmed);
+        inHtmlComment = inHtmlComment || consumedQuote.open;
         continue;
       }
 
@@ -379,7 +427,9 @@ export function parseMaintainerWaivers(
         continue;
       }
 
-      const parsedCommand = parseWaiverCommand(trimmed);
+      const consumed = consumeHtmlComments(trimmed);
+      inHtmlComment = inHtmlComment || consumed.open;
+      const parsedCommand = parseWaiverCommand(consumed.visible.trim());
       if (parsedCommand === null || parsedCommand.headSha !== targetHeadSha) {
         continue;
       }

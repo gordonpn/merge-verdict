@@ -17,6 +17,7 @@ const DEEPSEEK_CHECK_NAMES = new Set([
   "deepseek-review",
 ]);
 const NUMBERED_FINDING_HEADING = /^###[^\S\r\n]+\d+\.[^\S\r\n]+(\S[^\r\n]*)$/;
+const MATERIAL_FINDINGS_HEADING = /^ {0,3}#{2,3}[ \t]+Material Findings\b/i;
 const FENCE_OPENING = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSING = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const HORIZONTAL_RULE = /^ {0,3}(?:[-*_][ \t]*){3,}$/;
@@ -468,52 +469,55 @@ function parseBulletLine(line: string): ParsedBullet | null {
 }
 
 function extractMaterialFindingsSection(body: string): string | null {
-  const heading = /^ {0,3}#{2,3}[ \t]+Material Findings\b/im.exec(body);
-  if (!heading) {
-    return null;
-  }
-  const afterMarker = body.slice(heading.index + heading[0].length);
-  const lines = afterMarker.split("\n");
+  const lines = body.split("\n");
   const sectionLines: string[] = [];
-  let isFirstLine = true;
+  let inSection = false;
   let fence: FenceState | null = null;
   let activeBullet: BulletOwner | null = null;
   for (const rawLine of lines) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     const trimmed = line.trim();
-    if (isFirstLine) {
-      isFirstLine = false;
-      if (trimmed.length > 0) {
-        sectionLines.push(trimmed);
-      }
-      continue;
-    }
     if (fence && bulletFenceEnded(line, fence)) {
       fence = null;
     }
     if (fence) {
       fence = nextFenceState(line, fence);
-      sectionLines.push(line);
+      if (inSection) sectionLines.push(line);
       continue;
+    }
+    if (!inSection) {
+      const heading = MATERIAL_FINDINGS_HEADING.exec(line);
+      if (heading) {
+        inSection = true;
+        activeBullet = null;
+        const inlineText = line.slice(heading[0].length).trim();
+        if (inlineText.length > 0) sectionLines.push(inlineText);
+        continue;
+      }
     }
     const indent = measureIndent(line);
     const ownedByBullet = activeBullet !== null && indent > activeBullet.indent;
-    if (/^ {0,3}#{2,3}\s/.test(line) && !NUMBERED_FINDING_HEADING.test(trimmed) && !ownedByBullet) {
+    if (
+      inSection &&
+      /^ {0,3}#{2,3}\s/.test(line) &&
+      !NUMBERED_FINDING_HEADING.test(trimmed) &&
+      !ownedByBullet
+    ) {
       break;
     }
     if (trimmed.length === 0) {
-      sectionLines.push(line);
+      if (inSection) sectionLines.push(line);
       continue;
     }
     if (NUMBERED_FINDING_HEADING.test(trimmed) || HORIZONTAL_RULE.test(line)) {
       activeBullet = null;
-      sectionLines.push(line);
+      if (inSection) sectionLines.push(line);
       continue;
     }
     const nextFence = nextFenceState(line, null, ownedByBullet ? activeBullet : null);
     if (nextFence) {
       fence = nextFence;
-      sectionLines.push(line);
+      if (inSection) sectionLines.push(line);
       continue;
     }
     const bullet = parseBulletLine(line);
@@ -524,9 +528,9 @@ function extractMaterialFindingsSection(body: string): string | null {
     } else if (activeBullet !== null && indent <= activeBullet.indent) {
       activeBullet = null;
     }
-    sectionLines.push(line);
+    if (inSection) sectionLines.push(line);
   }
-  return trimBlankLines(sectionLines).join("\n");
+  return inSection ? trimBlankLines(sectionLines).join("\n") : null;
 }
 
 function extractExplicitSeverity(findingText: string): Severity | null {

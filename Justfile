@@ -35,6 +35,10 @@ test-coverage:
 lint-workflows:
     actionlint
 
+# Reject mutable external action and reusable-workflow references
+check-action-pins:
+    node scripts/check-action-pins.mjs
+
 # Audit production dependencies; set audit-level=low to also fail on lower severities
 audit audit-level="high":
     pnpm audit --prod --audit-level={{quote(audit-level)}}

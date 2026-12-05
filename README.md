@@ -17,7 +17,7 @@ The developer remains responsible for executing the merge. Automatic merging is 
 
 An optional signed webhook relay handles thread-only resolution changes. Its
 [deployment guide](docs/deployment.md#8-optional-webhook-relay-bridge-pull_request_review_thread)
-defines the allowlist, fixed-window debounce, and delivery limits. Local tests do
+defines the allowlist, fixed-window debounce, and 1 MiB streamed body ceiling. Local tests do
 not establish a deployed relay or a hosted delivery latency guarantee.
 
 The standalone publisher exports `createOctokitApprovalClient` for authenticated
@@ -37,6 +37,7 @@ see the [approval provider contract](docs/approval-providers.md).
 - Identifies stale reviewer findings that evaluate older commits rather than the PR head.
 - Detects rate-limited, incomplete, or skipped reviewer runs.
 - Supports bounded exemptions for long-window quota lockouts; see the [policy contract](docs/verification-policy.md#102-long-window-rate-limits).
+- Supports distinct reviewer quorums within each configured fallback pool; see the [policy contract](docs/verification-policy.md#103-fallback-reviewer-groups).
 - Enforces state freshness to prevent race conditions during review updates.
 - Separates the verification verdict (`PASS`) from approval emission and branch-protection recognition across configurable approval providers (`github_copilot`, `github_app`, `none`).
 
@@ -111,7 +112,9 @@ remote-tracking default branch, requiring the expected repository and optionally
 pin. It checks repository-wide index flags even from a subdirectory. See [the script contract](docs/default-branch-assertion.md) before
 using it in automation; it does not fetch or establish remote freshness itself.
 
-DeepSeek normalization accepts supported heading and standalone bold verdicts, prefers current-head evidence, and preserves unresolved material findings when verdicts conflict. See the [reviewer integration contract](docs/reviewer-integrations.md) for formatting boundaries and fail-closed behavior.
+DeepSeek normalization accepts supported heading and standalone bold verdicts, prefers current-head evidence, and preserves unresolved material findings when verdicts conflict. Fenced example headings cannot select the Material Findings section. See the [reviewer integration contract](docs/reviewer-integrations.md) for formatting boundaries and fail-closed behavior.
+
+`just check-action-pins` rejects mutable external action and reusable-workflow references in repository workflows. The [reviewer supply-chain audit](docs/deepseek-action-audit.md) records the DeepSeek source pin and its remaining transitive runtime trust.
 
 The exported `resolveWorkflowRunPullRequestNumber` helper resolves one unambiguous
 PR from direct references, fork head coordinates, or allowlisted comment-run

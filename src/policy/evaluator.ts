@@ -144,20 +144,108 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
     }
   }
   const requiredReviewers = [...new Set(config.requiredReviewers)].sort();
-  const exemptedReviewerIds = requiredReviewers.filter((id) =>
-    isRateLimitExempt(ownValue(snapshot.reviewers, id), snapshot, config),
+  const exemptedReviewerSet = new Set(
+    requiredReviewers.filter((id) =>
+      isRateLimitExempt(ownValue(snapshot.reviewers, id), snapshot, config),
+    ),
   );
-  const exemptedReviewerSet = new Set(exemptedReviewerIds);
+  const emittedExecutionFailures = new Set<string>();
   for (const id of requiredReviewers) {
     const reviewer = ownValue(snapshot.reviewers, id);
     if (reviewer?.status === "FAILED") {
       add(2, "ERROR", "REVIEWER_EXECUTION_FAILED", id);
+      emittedExecutionFailures.add(id);
     } else if (reviewer?.status !== "COMPLETED" && !exemptedReviewerSet.has(id)) {
       const waiver = reviewerWaivers.get(id.toLowerCase());
       if (waiver) markWaiverApplied(waiver);
       else add(2, "PENDING", "REVIEWER_INCOMPLETE", id);
     }
   }
+  const groupOutcomes = config.requiredReviewerGroups
+    .map((group) => {
+      const members = [...new Set(group.reviewers)].sort();
+      const subject = group.name ?? members.join(",");
+      return { group, members, subject };
+    })
+    .sort((left, right) =>
+      left.subject < right.subject ? -1 : left.subject > right.subject ? 1 : 0,
+    )
+    .map(({ group, members, subject }) => {
+      const completedFresh: string[] = [];
+      const completedStale: string[] = [];
+      const exemptable: string[] = [];
+      const waivable: { readonly id: string; readonly waiver: MaintainerWaiver }[] = [];
+      const failed: string[] = [];
+
+      for (const id of members) {
+        const reviewer = ownValue(snapshot.reviewers, id);
+        if (reviewer?.status === "FAILED") {
+          failed.push(id);
+          continue;
+        }
+        const isCurrentCompleted =
+          reviewer?.status === "COMPLETED" &&
+          reviewer.isFresh &&
+          sameCommitSha(reviewer.evaluatedCommitSha, snapshot.headSha);
+        if (isCurrentCompleted) {
+          completedFresh.push(id);
+          continue;
+        }
+        if (reviewer?.status === "COMPLETED") {
+          completedStale.push(id);
+        }
+        if (isRateLimitExempt(reviewer, snapshot, config)) {
+          exemptable.push(id);
+          continue;
+        }
+        const waiver = reviewerWaivers.get(id.toLowerCase());
+        if (waiver) {
+          waivable.push({ id, waiver });
+        }
+      }
+
+      const consumed = new Set<string>(completedFresh);
+      for (const id of exemptable) {
+        if (consumed.size >= group.minCompleted) break;
+        consumed.add(id);
+        exemptedReviewerSet.add(id);
+      }
+      for (const entry of waivable) {
+        if (consumed.size >= group.minCompleted) break;
+        consumed.add(entry.id);
+        markWaiverApplied(entry.waiver);
+      }
+
+      const quorumMet = consumed.size >= group.minCompleted;
+      const failedSet = new Set(failed);
+      const hasStaleUnsatisfied =
+        !quorumMet &&
+        members.some((id) => {
+          if (consumed.has(id) || failedSet.has(id)) return false;
+          const reviewer = ownValue(snapshot.reviewers, id);
+          return (
+            reviewer !== undefined &&
+            (!reviewer.isFresh ||
+              !sameCommitSha(reviewer.evaluatedCommitSha, snapshot.headSha) ||
+              reviewer.status === "STALE")
+          );
+        });
+
+      if (!quorumMet) {
+        if (members.length - failed.length < group.minCompleted) {
+          for (const failedId of failed) {
+            if (!emittedExecutionFailures.has(failedId)) {
+              add(2, "ERROR", "REVIEWER_EXECUTION_FAILED", failedId);
+              emittedExecutionFailures.add(failedId);
+            }
+          }
+        } else if (new Set([...consumed, ...completedStale]).size < group.minCompleted) {
+          add(2, "PENDING", "REVIEWER_GROUP_INCOMPLETE", subject);
+        }
+      }
+
+      return { subject, quorumMet, hasStaleUnsatisfied, members };
+    });
   const unresolvedFindingIdCounts = new Map<string, number>();
   for (const id of Object.keys(snapshot.reviewers).sort()) {
     const reviewer = ownValue(snapshot.reviewers, id);
@@ -221,7 +309,10 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
   }
   if (snapshot.blockingDecisionCount > 0)
     add(4, "FAIL", "ACTIVE_BLOCKING_DECISIONS", String(snapshot.blockingDecisionCount));
-  for (const id of requiredReviewers) {
+  const allConfiguredReviewers = [
+    ...new Set([...requiredReviewers, ...groupOutcomes.flatMap((entry) => entry.members)]),
+  ].sort();
+  for (const id of allConfiguredReviewers) {
     if (ownValue(snapshot.reviewers, id)?.verdict === "CHANGES_REQUESTED") {
       const waiver = reviewerWaivers.get(id.toLowerCase());
       if (waiver) markWaiverApplied(waiver);
@@ -240,6 +331,11 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
       const waiver = reviewerWaivers.get(id.toLowerCase());
       if (waiver) markWaiverApplied(waiver);
       else add(5, "PENDING", "REVIEWER_STALE", id);
+    }
+  }
+  for (const outcome of groupOutcomes) {
+    if (!outcome.quorumMet && outcome.hasStaleUnsatisfied) {
+      add(5, "PENDING", "REVIEWER_GROUP_STALE", outcome.subject);
     }
   }
   if (
@@ -277,7 +373,7 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyEvaluation {
     headSha: snapshot.headSha,
     stateFingerprint: snapshot.stateFingerprint,
     reasons,
-    exemptedReviewerIds,
+    exemptedReviewerIds: [...exemptedReviewerSet].sort(),
     appliedWaivers,
     approvalEligibility: "undetermined",
   };

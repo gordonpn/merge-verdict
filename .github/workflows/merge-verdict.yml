@@ -28,15 +28,13 @@ permissions:
   actions: read
 
 jobs:
-  evaluate:
-    name: runner / merge-verdict
+  resolve-head:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      # Explicitly guards pull_requests != null and pull_requests[0] != null before dereferencing .number,
-      # and mirrors jobs.evaluate.if by requiring pull_requests[1] == null so multi-PR runs safely fall back to github.run_id.
-      group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number) || (github.event.check_run.name != 'merge-verdict' && github.event.check_run.name != 'runner / merge-verdict' && (github.event.check_run.app == null || github.event.check_run.app.slug == null || (github.event.check_run.app.slug != 'github-actions' && github.event.check_run.app.slug != 'GitHub-Actions' && github.event.check_run.app.slug != 'merge-verdict')) && (github.event.sender.type != 'Bot' || (github.event.check_run.app != null && github.event.check_run.app.slug != null && github.event.check_run.app.slug != '')) && github.event.check_run.pull_requests != null && github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null && github.event.check_run.pull_requests[0].number) || (github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]'), github.event.workflow_run.name) && github.event.workflow_run.pull_requests != null && github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null && github.event.workflow_run.pull_requests[0].number) || github.run_id }}
-      cancel-in-progress: false
+    timeout-minutes: 2
+    permissions:
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
     # Filter self-bots (merge-verdict, github-actions, dependabot) at the workflow gate.
     # Configured third-party bot reviews (e.g. CodeRabbit, PR-Agent, DeepSeek) evaluate via ALLOWED_REVIEWER_BOTS in the engine.
     if: |
@@ -92,6 +90,42 @@ jobs:
          github.event.workflow_run.head_repository.full_name == github.repository &&
          contains(fromJSON('["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]'), github.event.workflow_run.name)))
     steps:
+      - id: head
+        name: Resolve the publication head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pull_request_number || github.event.pull_request.number || (github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number) || (github.event_name == 'check_run' && github.event.check_run.name != 'merge-verdict' && github.event.check_run.name != 'runner / merge-verdict' && (github.event.check_run.app == null || github.event.check_run.app.slug == null || (github.event.check_run.app.slug != 'github-actions' && github.event.check_run.app.slug != 'GitHub-Actions' && github.event.check_run.app.slug != 'merge-verdict')) && (github.event.sender.type != 'Bot' || (github.event.check_run.app != null && github.event.check_run.app.slug != null && github.event.check_run.app.slug != '')) && github.event.check_run.pull_requests != null && github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null && github.event.check_run.pull_requests[0].number) || (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]'), github.event.workflow_run.name) && github.event.workflow_run.pull_requests != null && github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null && github.event.workflow_run.pull_requests[0].number) }}
+        run: |
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Expected a canonical positive pull request number."
+            exit 1
+          fi
+          for delay in 1 2 0; do
+            if sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha 2>&1)"; then
+              break
+            fi
+            if [[ "$delay" == 0 || ! "$sha" =~ \(HTTP\ (429|5[0-9][0-9])\) ]]; then
+              printf '%s\n' "$sha" >&2
+              echo "::error::Unable to resolve the PR head. Verify PR access or redispatch after GitHub recovers."
+              exit 1
+            fi
+            sleep "$delay"
+          done
+          if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::GitHub did not return a valid pull request head SHA."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  evaluate:
+    name: runner / merge-verdict
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: resolve-head
+    concurrency:
+      group: merge-verdict-publisher-${{ needs.resolve-head.outputs.sha }}
+      cancel-in-progress: false
+    steps:
       - name: Checkout trusted base branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -124,6 +158,8 @@ jobs:
       - name: Run Merge Verdict
         id: merge-verdict
         uses: ./
+        env:
+          MERGE_VERDICT_LOCKED_HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           pull-request-number: ${{ inputs.pull_request_number }}

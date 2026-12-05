@@ -33,8 +33,6 @@ jobs:
          github.event.issue.state == 'open' &&
          contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
          contains(github.event.comment.body, '/review')))
-    env:
-      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
     steps:
       - name: Check PR eligibility for comment triggers
         id: pr_state
@@ -53,6 +51,8 @@ jobs:
 
       - name: Validate reviewer credentials
         if: github.event_name != 'issue_comment' || steps.pr_state.outputs.eligible == 'true'
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
           if [ -z "${DEEPSEEK_API_KEY//[[:space:]]/}" ]; then
             echo "::error::DEEPSEEK_API_KEY is missing, empty, or whitespace-only while ENABLE_DEEPSEEK_REVIEW is enabled."
@@ -85,7 +85,7 @@ jobs:
       - name: DeepSeek Code Review
         id: deepseek_review
         if: github.event_name != 'issue_comment' || steps.pr_state.outputs.eligible == 'true'
-        uses: hustcer/deepseek-review@v1
+        uses: hustcer/deepseek-review@15a228bf15e01ef1f4d195eab4febbd7809dd2ed # v1.22
         with:
           chat-token: ${{ secrets.DEEPSEEK_API_KEY }}
           sys-prompt: ${{ steps.prompt.outputs.text }}

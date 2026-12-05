@@ -152,8 +152,8 @@ describe("automatic verdict workflow routing", () => {
         workflow_run?: { types?: string[] };
       };
       jobs?: {
+        "resolve-head"?: { if?: string };
         evaluate?: {
-          if?: string;
           steps?: Array<{
             name?: string;
             run?: string;
@@ -179,66 +179,66 @@ describe("automatic verdict workflow routing", () => {
     expect(workflow.on?.check_run?.types).toEqual(["completed"]);
     expect(workflow.on?.workflow_run?.types).toEqual(["completed"]);
 
-    const evaluateIf = workflow.jobs?.evaluate?.if ?? "";
-    expect(evaluateIf).toContain(
+    const resolveIf = workflow.jobs?.["resolve-head"]?.if ?? "";
+    expect(resolveIf).toContain(
       "((github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment') ||",
     );
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain(
       "github.event.pull_request.head.repo.full_name == github.repository",
     );
-    expect(evaluateIf).toContain("!endsWith(github.event.comment.user.login, '[bot]')");
-    expect(evaluateIf).toContain("github.event.comment.user.login == github.event.sender.login");
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain("!endsWith(github.event.comment.user.login, '[bot]')");
+    expect(resolveIf).toContain("github.event.comment.user.login == github.event.sender.login");
+    expect(resolveIf).toContain(
       'contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'), github.event.comment.author_association)',
     );
-    expect(evaluateIf).toContain("github.event.action == 'dismissed'");
-    expect(evaluateIf).toContain("github.event.sender.type == 'User'");
-    expect(evaluateIf).toContain("!endsWith(github.event.sender.login, '[bot]')");
-    expect(evaluateIf).toContain("github.event.review.user.login == github.event.sender.login");
+    expect(resolveIf).toContain("github.event.action == 'dismissed'");
+    expect(resolveIf).toContain("github.event.sender.type == 'User'");
+    expect(resolveIf).toContain("!endsWith(github.event.sender.login, '[bot]')");
+    expect(resolveIf).toContain("github.event.review.user.login == github.event.sender.login");
     const allowedReviewerBotsJson = JSON.stringify([...ALLOWED_REVIEWER_BOTS]);
-    expect(evaluateIf).toContain("github.event.action != 'dismissed'");
-    expect(evaluateIf).toContain("github.event.review.user.type == 'Bot'");
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain("github.event.action != 'dismissed'");
+    expect(resolveIf).toContain("github.event.review.user.type == 'Bot'");
+    expect(resolveIf).toContain(
       `contains(fromJSON('${allowedReviewerBotsJson}'), github.event.review.user.login)`,
     );
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain(
       `(!endsWith(github.actor, '[bot]') || contains(fromJSON('${allowedReviewerBotsJson}'), github.actor))`,
     );
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain(
       `(github.event.sender.type != 'Bot' || contains(fromJSON('${allowedReviewerBotsJson}'), github.event.sender.login))`,
     );
-    expect(evaluateIf).toContain("!endsWith(github.event.review.user.login, '[bot]')");
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain("!endsWith(github.event.review.user.login, '[bot]')");
+    expect(resolveIf).toContain(
       'contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'), github.event.review.author_association)',
     );
-    expect(evaluateIf).toContain("github.event_name == 'workflow_run'");
-    expect(evaluateIf).toContain("github.event_name == 'check_run'");
-    expect(evaluateIf).toContain("github.event.check_run.name != 'merge-verdict'");
-    expect(evaluateIf).toContain("github.event.check_run.name != 'runner / merge-verdict'");
-    expect(evaluateIf).toContain("github.event.check_run.app.slug == null");
-    expect(evaluateIf).toContain("github.event.check_run.app.slug != 'github-actions'");
-    expect(evaluateIf).toContain("github.event.check_run.app.slug != 'GitHub-Actions'");
-    expect(evaluateIf).toContain("github.event.check_run.app.slug != 'merge-verdict'");
-    expect(evaluateIf).toContain("github.event.sender.type != 'Bot'");
-    expect(evaluateIf).toContain("github.actor != 'merge-verdict[bot]'");
-    expect(evaluateIf).toContain("github.actor != 'merge-verdict'");
-    expect(evaluateIf).toContain("github.actor != 'github-actions[bot]'");
-    expect(evaluateIf).toContain("github.actor != 'github-actions'");
-    expect(evaluateIf).toContain("github.actor != 'dependabot[bot]'");
-    expect(evaluateIf).toContain("github.actor != 'dependabot'");
-    expect(evaluateIf).toContain("github.event.pull_request.number != null");
-    expect(evaluateIf).toContain("github.event.check_run.pull_requests != null");
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain("github.event_name == 'workflow_run'");
+    expect(resolveIf).toContain("github.event_name == 'check_run'");
+    expect(resolveIf).toContain("github.event.check_run.name != 'merge-verdict'");
+    expect(resolveIf).toContain("github.event.check_run.name != 'runner / merge-verdict'");
+    expect(resolveIf).toContain("github.event.check_run.app.slug == null");
+    expect(resolveIf).toContain("github.event.check_run.app.slug != 'github-actions'");
+    expect(resolveIf).toContain("github.event.check_run.app.slug != 'GitHub-Actions'");
+    expect(resolveIf).toContain("github.event.check_run.app.slug != 'merge-verdict'");
+    expect(resolveIf).toContain("github.event.sender.type != 'Bot'");
+    expect(resolveIf).toContain("github.actor != 'merge-verdict[bot]'");
+    expect(resolveIf).toContain("github.actor != 'merge-verdict'");
+    expect(resolveIf).toContain("github.actor != 'github-actions[bot]'");
+    expect(resolveIf).toContain("github.actor != 'github-actions'");
+    expect(resolveIf).toContain("github.actor != 'dependabot[bot]'");
+    expect(resolveIf).toContain("github.actor != 'dependabot'");
+    expect(resolveIf).toContain("github.event.pull_request.number != null");
+    expect(resolveIf).toContain("github.event.check_run.pull_requests != null");
+    expect(resolveIf).toContain(
       "github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null",
     );
-    expect(evaluateIf).toContain("github.event.workflow_run.pull_requests != null");
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain("github.event.workflow_run.pull_requests != null");
+    expect(resolveIf).toContain(
       "github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null",
     );
-    expect(evaluateIf).toContain("github.event.check_run.app.slug != ''");
+    expect(resolveIf).toContain("github.event.check_run.app.slug != ''");
 
     const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
-    expect(rawWorkflow).toContain("github.run_id");
+    expect(rawWorkflow).not.toContain("github.run_id");
     expect(rawWorkflow).toContain("github.event.check_run.pull_requests != null");
     expect(rawWorkflow).toContain("github.event.check_run.pull_requests[0] != null");
     expect(rawWorkflow).toContain("github.event.check_run.pull_requests[0].number != null");
@@ -250,26 +250,34 @@ describe("automatic verdict workflow routing", () => {
     expect(rawWorkflow).toContain(
       "github.event.issue.pull_request != null && github.event.issue.number != null",
     );
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain(
       "github.event.workflow_run.head_repository.full_name == github.repository",
     );
-    expect(evaluateIf).toContain(
+    expect(resolveIf).toContain(
       'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
     );
 
     const parsedWorkflowForConcurrency = parse(rawWorkflow) as {
-      jobs?: { evaluate?: { concurrency?: { group?: string } } };
+      jobs?: {
+        "resolve-head"?: { steps?: Array<{ env?: { PR_NUMBER?: string } }> };
+        evaluate?: { concurrency?: { group?: string; "cancel-in-progress"?: boolean } };
+      };
     };
-    const concurrencyGroup = parsedWorkflowForConcurrency.jobs?.evaluate?.concurrency?.group ?? "";
-    expect(concurrencyGroup).toContain(
+    expect(parsedWorkflowForConcurrency.jobs?.evaluate?.concurrency).toEqual({
+      group: ["merge-verdict-publisher-$", "{{ needs.resolve-head.outputs.sha }}"].join(""),
+      "cancel-in-progress": false,
+    });
+    const prNumberExpression =
+      parsedWorkflowForConcurrency.jobs?.["resolve-head"]?.steps?.[0]?.env?.PR_NUMBER ?? "";
+    expect(prNumberExpression).toContain(
       "github.event.workflow_run.head_repository.full_name == github.repository",
     );
-    expect(concurrencyGroup).toContain(
+    expect(prNumberExpression).toContain(
       'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
     );
-    expect(concurrencyGroup).toContain("github.event.check_run.name != 'merge-verdict'");
-    expect(concurrencyGroup).toContain("github.event.check_run.app.slug != 'merge-verdict'");
-    expect(concurrencyGroup).toContain("github.event.sender.type != 'Bot'");
+    expect(prNumberExpression).toContain("github.event.check_run.name != 'merge-verdict'");
+    expect(prNumberExpression).toContain("github.event.check_run.app.slug != 'merge-verdict'");
+    expect(prNumberExpression).toContain("github.event.sender.type != 'Bot'");
 
     const assertStep = (workflow.jobs?.evaluate?.steps ?? []).find(
       (step) => step.name === "Assert trusted default branch checkout",
@@ -282,7 +290,7 @@ describe("automatic verdict workflow routing", () => {
     });
   });
 
-  it("evaluates concurrency group expression semantics across edge cases", () => {
+  it("models resolver PR selection across edge cases", () => {
     const allowedWorkflowRuns = new Set([
       "ci",
       "coverage",
@@ -290,7 +298,7 @@ describe("automatic verdict workflow routing", () => {
       "DeepSeek Review",
       "PR-Agent",
     ]);
-    function evaluateConcurrencyGroup(input: {
+    function resolvePullRequestNumber(input: {
       inputs?: { pull_request_number?: string | null };
       repository?: string;
       event?: {
@@ -308,8 +316,7 @@ describe("automatic verdict workflow routing", () => {
           pull_requests?: Array<{ number?: number | null }> | null;
         };
       };
-      run_id: string;
-    }): string {
+    }): string | null {
       const repoName = input.repository ?? "gordonpn/merge-verdict";
       const checkRun = input.event?.check_run;
       const workflowRun = input.event?.workflow_run;
@@ -342,45 +349,38 @@ describe("automatic verdict workflow routing", () => {
           workflowRun.pull_requests[0].number != null &&
           workflowRun.pull_requests[1] == null &&
           workflowRun.pull_requests[0].number) ||
-        input.run_id;
+        null;
 
-      return `merge-verdict-${prNumber}`;
+      return prNumber === null ? null : String(prNumber);
     }
 
-    const runId = "123456";
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: { check_run: { pull_requests: [] } },
       }),
-    ).toBe(`merge-verdict-${runId}`);
+    ).toBeNull();
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: { check_run: { pull_requests: [{ number: 1 }, { number: 2 }] } },
       }),
-    ).toBe(`merge-verdict-${runId}`);
+    ).toBeNull();
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: { check_run: { pull_requests: [{ number: null }] } },
       }),
-    ).toBe(`merge-verdict-${runId}`);
+    ).toBeNull();
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: { issue: { pull_request: null, number: 154 } },
       }),
-    ).toBe(`merge-verdict-${runId}`);
+    ).toBeNull();
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: { check_run: { pull_requests: [{ number: 154 }] } },
       }),
-    ).toBe("merge-verdict-154");
+    ).toBe("154");
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: {
           check_run: {
             name: "ci / test",
@@ -389,10 +389,9 @@ describe("automatic verdict workflow routing", () => {
           },
         },
       }),
-    ).toBe(`merge-verdict-${runId}`);
+    ).toBeNull();
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: {
           workflow_run: {
             name: "unlisted-workflow",
@@ -401,10 +400,9 @@ describe("automatic verdict workflow routing", () => {
           },
         },
       }),
-    ).toBe(`merge-verdict-${runId}`);
+    ).toBeNull();
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: {
           workflow_run: {
             name: "ci",
@@ -413,10 +411,9 @@ describe("automatic verdict workflow routing", () => {
           },
         },
       }),
-    ).toBe(`merge-verdict-${runId}`);
+    ).toBeNull();
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: {
           check_run: {
             name: "Custom Policy Check",
@@ -425,10 +422,9 @@ describe("automatic verdict workflow routing", () => {
           },
         },
       }),
-    ).toBe(`merge-verdict-${runId}`);
+    ).toBeNull();
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: {
           sender: { type: "Bot" },
           check_run: {
@@ -437,10 +433,9 @@ describe("automatic verdict workflow routing", () => {
           },
         },
       }),
-    ).toBe(`merge-verdict-${runId}`);
+    ).toBeNull();
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: {
           sender: { type: "Bot" },
           check_run: {
@@ -450,10 +445,9 @@ describe("automatic verdict workflow routing", () => {
           },
         },
       }),
-    ).toBe("merge-verdict-154");
+    ).toBe("154");
     expect(
-      evaluateConcurrencyGroup({
-        run_id: runId,
+      resolvePullRequestNumber({
         event: {
           workflow_run: {
             name: "ci",
@@ -462,10 +456,10 @@ describe("automatic verdict workflow routing", () => {
           },
         },
       }),
-    ).toBe("merge-verdict-154");
+    ).toBe("154");
   });
 
-  it("maintains parity between extractPullRequestNumber and concurrency group PR resolution", () => {
+  it("maintains parity between extractPullRequestNumber and workflow PR resolution", () => {
     const testCases: Array<{
       description: string;
       inputs?: { pull_request_number?: string | null };
@@ -632,12 +626,15 @@ describe("automatic verdict workflow routing", () => {
 
     const group = (
       parse(readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8")) as {
-        jobs?: { evaluate?: { concurrency?: { group?: string } } };
+        jobs?: {
+          "resolve-head"?: { steps?: Array<{ env?: { PR_NUMBER?: string } }> };
+          evaluate?: { concurrency?: { group?: string; "cancel-in-progress"?: boolean } };
+        };
       }
-    ).jobs?.evaluate?.concurrency?.group;
-    const expression = group?.match(/^merge-verdict-\$\{\{\s*([\s\S]*?)\s*\}\}$/)?.[1];
+    ).jobs?.["resolve-head"]?.steps?.[0]?.env?.PR_NUMBER;
+    const expression = group?.match(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/)?.[1];
     if (expression === undefined) {
-      throw new Error("concurrency group is not a merge-verdict expression");
+      throw new Error("resolver PR number is not a GitHub Actions expression");
     }
     const operands: string[] = [];
     let depth = 0;
@@ -661,7 +658,6 @@ describe("automatic verdict workflow routing", () => {
       "(github.event.issue.pull_request != null && github.event.issue.number != null && github.event.issue.number)",
       expect.stringContaining("github.event.check_run.pull_requests[0].number"),
       expect.stringContaining("github.event.workflow_run.pull_requests[0].number"),
-      "github.run_id",
     ]);
     expect(operands[3]).toContain("github.event.check_run.pull_requests != null");
     expect(operands[3]).toContain("github.event.check_run.pull_requests[1] == null");

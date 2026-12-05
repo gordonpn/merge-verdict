@@ -521,6 +521,65 @@ describe("repository and pull request number extraction", () => {
     expect(extractPullRequestNumber("0", {})).toBeNull();
     expect(extractPullRequestNumber("-5", {})).toBeNull();
   });
+
+  it("accepts only the canonical decimal spelling for workflow dispatch pull request numbers", () => {
+    expect(extractPullRequestNumber("42", { pull_request: { number: 99 } })).toBe(42);
+    expect(extractPullRequestNumber(" 42", { pull_request: { number: 42 } })).toBeNull();
+    expect(extractPullRequestNumber("42 ", { pull_request: { number: 42 } })).toBeNull();
+    expect(extractPullRequestNumber("042", { pull_request: { number: 42 } })).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        inputs: { pull_request_number: "42" },
+        pull_request: { number: 99 },
+      }),
+    ).toBe(42);
+    expect(
+      extractPullRequestNumber(undefined, {
+        inputs: { pull_request_number: " 42" },
+        pull_request: { number: 42 },
+      }),
+    ).toBeNull();
+    expect(
+      extractPullRequestNumber(undefined, {
+        inputs: { pull_request_number: "42 " },
+        pull_request: { number: 42 },
+      }),
+    ).toBeNull();
+    expect(
+      extractPullRequestNumber(undefined, {
+        inputs: { pull_request_number: "042" },
+        pull_request: { number: 42 },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        client_payload: { pull_request_number: "42" },
+      }),
+    ).toBe(42);
+    expect(
+      extractPullRequestNumber(undefined, {
+        client_payload: { pr_number: " 42" },
+      }),
+    ).toBeNull();
+    expect(
+      extractPullRequestNumber(undefined, {
+        client_payload: { pull_request_number: "42 " },
+      }),
+    ).toBeNull();
+    expect(
+      extractPullRequestNumber(undefined, {
+        client_payload: { pr_number: "042" },
+      }),
+    ).toBeNull();
+
+    expect(extractPullRequestNumber(undefined, { pull_request: { number: 42 } })).toBe(42);
+    expect(extractPullRequestNumber(undefined, { inputs: { pr_number: 42 } })).toBe(42);
+    expect(
+      extractPullRequestNumber(undefined, { client_payload: { pull_request_number: 42 } }),
+    ).toBe(42);
+  });
 });
 
 describe("isSelfTriggeredEvent loop prevention", () => {
@@ -1947,25 +2006,71 @@ describe("runAction end-to-end orchestration", () => {
     expect(readFileSync(summaryFile, "utf8")).toContain("SKIPPED_SELF_EVENT");
   });
 
-  it("publishes the authoritative check on the evaluated SHA", async () => {
+  it("does not publish when the PR no longer matches its queued head", async () => {
     const checks = createChecksFixture();
+    const collectPullRequest = vi.fn();
+
     const result = await runAction({
-      env: baseEnv(),
-      collector: { collectPullRequest: vi.fn().mockResolvedValue(createPullRequestFixture()) },
+      env: baseEnv({ MERGE_VERDICT_LOCKED_HEAD_SHA: "f".repeat(40) }),
+      collector: { collectPullRequest },
       checksClient: checks.client,
-      codeEvidenceSatisfied: true,
       now: fixedNow,
     });
-    expect(result.verdict).toBe("PASS");
-    expect(checks.createCheckRun).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: "merge-verdict",
-        headSha: createPullRequestFixture().headSha,
-        status: "completed",
-        conclusion: "success",
-      }),
-    );
+
+    expect(result.verdict).toBe("ERROR");
+    expect(collectPullRequest).not.toHaveBeenCalled();
+    expect(checks.createCheckRun).not.toHaveBeenCalled();
+    expect(checks.updateCheckRun).not.toHaveBeenCalled();
   });
+
+  it("does not publish when collection observes a different head from the locked head", async () => {
+    const checks = createChecksFixture();
+    const collectPullRequest = vi
+      .fn()
+      .mockResolvedValue(createPullRequestFixture({ headSha: "f".repeat(40) }));
+
+    const result = await runAction({
+      env: baseEnv({ MERGE_VERDICT_LOCKED_HEAD_SHA: createPullRequestFixture().headSha }),
+      collector: { collectPullRequest },
+      checksClient: checks.client,
+      now: fixedNow,
+    });
+
+    expect(result.verdict).toBe("ERROR");
+    expect(collectPullRequest).toHaveBeenCalledOnce();
+    expect(checks.createCheckRun).not.toHaveBeenCalled();
+    expect(checks.updateCheckRun).not.toHaveBeenCalled();
+  });
+
+  it.each(["merge-verdict", "custom-verdict"])(
+    "publishes %s on the evaluated SHA",
+    async (name) => {
+      const checks = createChecksFixture();
+      const fixture = createPullRequestFixture();
+      const configured = createPullRequestFixture({
+        policyContent: fixture.policyContent.replace(
+          "required_check: merge-verdict",
+          `required_check: ${name}`,
+        ),
+      });
+      const result = await runAction({
+        env: baseEnv(),
+        collector: { collectPullRequest: vi.fn().mockResolvedValue(configured) },
+        checksClient: checks.client,
+        codeEvidenceSatisfied: true,
+        now: fixedNow,
+      });
+      expect(result.verdict).toBe("PASS");
+      expect(checks.createCheckRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name,
+          headSha: createPullRequestFixture().headSha,
+          status: "completed",
+          conclusion: "success",
+        }),
+      );
+    },
+  );
 
   it.each([
     ["PENDING", "in_progress", null],
@@ -2139,6 +2244,27 @@ describe("runAction end-to-end orchestration", () => {
     expect(result.exitCode).toBe(1);
     expect(result.summary).toContain("Check publication failed");
     expect(parseGitHubOutputFile(readFileSync(outputFile, "utf8")).verdict).toBe("ERROR");
+  });
+
+  it("publishes a blocking error under the configured name after publication fails", async () => {
+    const checks = createChecksFixture();
+    checks.createCheckRun.mockRejectedValueOnce(new Error("temporary publication failure"));
+    const fixture = createPullRequestFixture({
+      policyContent: "approval:\n  required_check: custom-verdict\n",
+    });
+
+    const result = await runAction({
+      env: baseEnv(),
+      collector: { collectPullRequest: vi.fn().mockResolvedValue(fixture) },
+      checksClient: checks.client,
+      codeEvidenceSatisfied: true,
+      now: fixedNow,
+    });
+
+    expect(result.verdict).toBe("ERROR");
+    expect(checks.createCheckRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "custom-verdict", conclusion: "failure" }),
+    );
   });
 
   it("publishes bounded pre-snapshot errors using only an authenticated target head", async () => {
@@ -2571,6 +2697,38 @@ describe("runAction end-to-end orchestration", () => {
         outcome: "ERROR",
         code: "EXECUTION_ERROR",
       }),
+    );
+  });
+
+  it("does not publish when a workflow_dispatch pull request number is not canonical", async () => {
+    const collectPullRequest = vi.fn().mockResolvedValue(createPullRequestFixture());
+    const padded = await runAction({
+      env: baseEnv({
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        "INPUT_PULL-REQUEST-NUMBER": " 42",
+      }),
+      collector: { collectPullRequest },
+      now: fixedNow,
+    });
+
+    expect(padded.verdict).toBe("ERROR");
+    expect(padded.pullRequestNumber).toBeNull();
+    expect(collectPullRequest).not.toHaveBeenCalled();
+
+    collectPullRequest.mockClear();
+    const canonical = await runAction({
+      env: baseEnv({
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        "INPUT_PULL-REQUEST-NUMBER": "42",
+      }),
+      collector: { collectPullRequest },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+
+    expect(canonical.pullRequestNumber).toBe(42);
+    expect(collectPullRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ pullRequestNumber: 42 }),
     );
   });
 
