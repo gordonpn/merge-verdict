@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   ConfigValidationError,
   createDefaultConfig,
@@ -701,6 +701,56 @@ required_reviewer_groups:
       if (result.success) continue;
       expect(result.error.issues.map((issue) => issue.message)).toContain(collidingGroup.message);
     }
+  });
+
+  it("bounds name normalization when validating many distinct reviewer groups", () => {
+    const groups = Array.from({ length: 500 }, (_, index) => ({
+      name: `pool-${index}`,
+      reviewers: [`reviewer-${index}`],
+    }));
+    const normalize = vi.spyOn(String.prototype, "toLowerCase");
+
+    const result = MergeVerdictConfigSchema.safeParse({ requiredReviewerGroups: groups });
+    const normalizations = normalize.mock.calls.length;
+    normalize.mockRestore();
+
+    expect(result.success).toBe(true);
+    expect(normalizations).toBeLessThan(groups.length * 10);
+  });
+
+  it("preserves duplicate-name and collision diagnostics while excluding only self matches", () => {
+    const result = MergeVerdictConfigSchema.safeParse({
+      requiredReviewerGroups: [
+        { name: "a,b", reviewers: ["b", "a"] },
+        { name: "A,B", reviewers: ["c"] },
+        { reviewers: ["a", "b"] },
+      ],
+    });
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.issues).toEqual([
+      {
+        code: "custom",
+        path: ["requiredReviewerGroups", 1, "name"],
+        message: 'Duplicate reviewer group name "A,B".',
+      },
+      {
+        code: "custom",
+        path: ["requiredReviewerGroups", 0, "reviewers"],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "A,B".',
+      },
+      {
+        code: "custom",
+        path: ["requiredReviewerGroups", 2, "reviewers"],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "a,b".',
+      },
+      {
+        code: "custom",
+        path: ["requiredReviewerGroups", 2, "reviewers"],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "A,B".',
+      },
+    ]);
   });
 
   it("accepts reviewer group names that do not equal another group's joined members", () => {
