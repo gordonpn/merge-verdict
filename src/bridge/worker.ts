@@ -112,7 +112,10 @@ function isValidNonEmptyRefOrSha(value: unknown): value is string {
 }
 
 function isValidWorkflowId(value: string): boolean {
-  return value.length > 0 && !value.includes("/") && !/\s/.test(value);
+  // encodeURIComponent leaves "." and ".." unchanged; fetch then drops those segments.
+  return (
+    value.length > 0 && value !== "." && value !== ".." && !value.includes("/") && !/\s/.test(value)
+  );
 }
 
 function parseThreadPayload(
@@ -184,7 +187,9 @@ export function createWorkflowDispatcher(options: WorkflowDispatcherOptions): Wo
   }
   const workflowId = (options.workflowId ?? DEFAULT_WORKFLOW_ID).trim();
   if (!isValidWorkflowId(workflowId)) {
-    throw new Error("WORKFLOW_ID must be a non-empty workflow filename or ID without slashes");
+    throw new Error(
+      "WORKFLOW_ID must be a non-empty workflow filename or ID without slashes or dot segments",
+    );
   }
   const apiBaseUrl = (options.apiBaseUrl ?? DEFAULT_API_BASE_URL).replace(/\/+$/, "");
   const userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
