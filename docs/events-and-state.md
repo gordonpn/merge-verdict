@@ -46,19 +46,18 @@ Without concurrency protection, this generates 11 concurrent workflow executions
 
 ### 2.1. Actions Concurrency Groups
 
-Merge Verdict mandates concurrency groups with active cancellation in workflow definitions:
+The manual workflow resolves the target PR's current head before queuing the
+evaluation job. The job uses `merge-verdict-publisher-<head SHA>` as its
+repository-scoped concurrency group. It does not cancel active jobs. GitHub
+may replace a pending evaluation with a newer one for the same SHA. Different
+SHAs use separate groups.
 
-```yaml
-concurrency:
-  group: merge-verdict-${{ inputs.pr_number || github.event.client_payload.pr_number || github.event.pull_request.number || github.event.issue.number || github.event.merge_group.head_sha || github.ref }}
-  cancel-in-progress: true
-```
-
-**Behavior**:
-
-- Workflows are isolated per pull request.
-- When a new event arrives for a PR, any currently running verification workflow for that PR is immediately cancelled.
-- Only the latest evaluation run executes to completion.
+The action verifies that the authenticated PR head and the collected head
+match the queued SHA. If the PR moves while queued, dispatch again for its
+current head. The lock serializes cooperating jobs. It does not combine
+sibling PR verdicts, coordinate external writers, or make GitHub's event and
+check APIs atomic. Automatic workflows must use the same group and head
+verification before they can share this publication path.
 
 ### 2.2. Self-Triggering Loop Prevention
 

@@ -8,10 +8,6 @@ on:
         required: true
         type: string
 
-concurrency:
-  group: merge-verdict-${{ inputs.pull_request_number || github.run_id }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
   pull-requests: read
@@ -19,7 +15,30 @@ permissions:
   actions: read
 
 jobs:
+  resolve-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+    steps:
+      - id: head
+        name: Resolve the publication head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pull_request_number }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)"
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   evaluate:
+    needs: resolve-head
+    concurrency:
+      group: merge-verdict-publisher-${{ needs.resolve-head.outputs.sha }}
+      cancel-in-progress: false
     name: runner / merge-verdict
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -49,6 +68,8 @@ jobs:
       - name: Run Merge Verdict
         id: merge-verdict
         uses: ./
+        env:
+          MERGE_VERDICT_LOCKED_HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           pull-request-number: ${{ inputs.pull_request_number }}
