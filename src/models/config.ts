@@ -295,19 +295,36 @@ const CanonicalMergeVerdictConfigSchema = z
     }),
   })
   .superRefine((config, context) => {
-    const groupNames = new Set<string>();
+    const groupNames = new Map<string, { readonly index: number; readonly name: string }[]>();
     for (let index = 0; index < config.requiredReviewerGroups.length; index++) {
       const name = config.requiredReviewerGroups[index]?.name;
       if (!name) continue;
       const normalized = name.toLowerCase();
-      if (groupNames.has(normalized)) {
+      const names = groupNames.get(normalized);
+      if (names) {
         context.addIssue({
           code: "custom",
           path: ["requiredReviewerGroups", index, "name"],
           message: `Duplicate reviewer group name "${name}".`,
         });
       }
-      groupNames.add(normalized);
+      if (names) names.push({ index, name });
+      else groupNames.set(normalized, [{ index, name }]);
+    }
+    for (let index = 0; index < config.requiredReviewerGroups.length; index++) {
+      const group = config.requiredReviewerGroups[index];
+      if (!group) continue;
+      // Same fallback subject as an unnamed group: exact-deduped reviewers, default sort, comma join.
+      const joined = [...new Set(group.reviewers)].sort().join(",");
+      const normalizedJoined = joined.toLowerCase();
+      for (const { index: otherIndex, name: otherName } of groupNames.get(normalizedJoined) ?? []) {
+        if (otherIndex === index) continue;
+        context.addIssue({
+          code: "custom",
+          path: ["requiredReviewerGroups", index, "reviewers"],
+          message: `Reviewer group subject "${joined}" collides with reviewer group name "${otherName}".`,
+        });
+      }
     }
     if (
       config.longWindowRateLimitTimeoutMinutes !== undefined &&
