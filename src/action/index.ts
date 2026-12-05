@@ -171,14 +171,20 @@ function isBotLogin(login: string): boolean {
 }
 
 /**
+ * Reads one action input without trimming. Dispatch pull request numbers must keep their raw spelling.
+ */
+function readActionInput(name: string, env: NodeJS.ProcessEnv): string | undefined {
+  const hyphenKey = `INPUT_${name.replace(/ /g, "_").toUpperCase()}`;
+  const underscoreKey = `INPUT_${name.replace(/[- ]/g, "_").toUpperCase()}`;
+  return env[hyphenKey] ?? env[underscoreKey];
+}
+
+/**
  * Reads a GitHub Actions input from environment variables without external dependencies.
  * Supports both hyphenated (`INPUT_GITHUB-TOKEN`) and underscored (`INPUT_GITHUB_TOKEN`) forms.
  */
 export function getActionInput(name: string, env: NodeJS.ProcessEnv = process.env): string {
-  const hyphenKey = `INPUT_${name.replace(/ /g, "_").toUpperCase()}`;
-  const underscoreKey = `INPUT_${name.replace(/[- ]/g, "_").toUpperCase()}`;
-  const raw = env[hyphenKey] ?? env[underscoreKey] ?? "";
-  return raw.trim();
+  return readActionInput(name, env)?.trim() ?? "";
 }
 
 /**
@@ -582,23 +588,27 @@ function parsePositiveSafeInteger(value: unknown): number | null {
     return Number.isSafeInteger(value) && value > 0 ? value : null;
   }
   if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!/^[1-9][0-9]*$/.test(trimmed)) {
+    // The concurrency group is fixed to the raw spelling before this action runs.
+    // Trimming would publish pull request 42 from a different group than an automatic event.
+    if (!/^[1-9][0-9]*$/.test(value)) {
       return null;
     }
-    const parsed = Number(trimmed);
+    const parsed = Number(value);
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   }
   return null;
 }
 
 /**
- * Extracts and validates a positive safe integer pull request number from inputs or webhook payload.
+ * Returns a positive safe integer pull request number from the action input or webhook payload.
+ * String values must be the canonical decimal form with no surrounding whitespace.
+ * Numeric payload fields are accepted when they are positive safe integers.
  */
 export function extractPullRequestNumber(
   inputPullRequestNumber: string | undefined,
   payload?: Record<string, unknown> | null,
 ): number | null {
+  // Whitespace-only input is absent. Any other spelling is validated as written.
   if (inputPullRequestNumber !== undefined && inputPullRequestNumber.trim() !== "") {
     return parsePositiveSafeInteger(inputPullRequestNumber);
   }
@@ -933,7 +943,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
   }
 
   const repository = parseRepository(env.GITHUB_REPOSITORY, payload);
-  const pullRequestNumberInput = getActionInput("pull-request-number", env);
+  const pullRequestNumberInput = readActionInput("pull-request-number", env);
   const pullRequestNumber = extractPullRequestNumber(pullRequestNumberInput, payload);
 
   if (repository === null || pullRequestNumber === null) {

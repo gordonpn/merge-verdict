@@ -521,6 +521,65 @@ describe("repository and pull request number extraction", () => {
     expect(extractPullRequestNumber("0", {})).toBeNull();
     expect(extractPullRequestNumber("-5", {})).toBeNull();
   });
+
+  it("accepts only the canonical decimal spelling for workflow dispatch pull request numbers", () => {
+    expect(extractPullRequestNumber("42", { pull_request: { number: 99 } })).toBe(42);
+    expect(extractPullRequestNumber(" 42", { pull_request: { number: 42 } })).toBeNull();
+    expect(extractPullRequestNumber("42 ", { pull_request: { number: 42 } })).toBeNull();
+    expect(extractPullRequestNumber("042", { pull_request: { number: 42 } })).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        inputs: { pull_request_number: "42" },
+        pull_request: { number: 99 },
+      }),
+    ).toBe(42);
+    expect(
+      extractPullRequestNumber(undefined, {
+        inputs: { pull_request_number: " 42" },
+        pull_request: { number: 42 },
+      }),
+    ).toBeNull();
+    expect(
+      extractPullRequestNumber(undefined, {
+        inputs: { pull_request_number: "42 " },
+        pull_request: { number: 42 },
+      }),
+    ).toBeNull();
+    expect(
+      extractPullRequestNumber(undefined, {
+        inputs: { pull_request_number: "042" },
+        pull_request: { number: 42 },
+      }),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(undefined, {
+        client_payload: { pull_request_number: "42" },
+      }),
+    ).toBe(42);
+    expect(
+      extractPullRequestNumber(undefined, {
+        client_payload: { pr_number: " 42" },
+      }),
+    ).toBeNull();
+    expect(
+      extractPullRequestNumber(undefined, {
+        client_payload: { pull_request_number: "42 " },
+      }),
+    ).toBeNull();
+    expect(
+      extractPullRequestNumber(undefined, {
+        client_payload: { pr_number: "042" },
+      }),
+    ).toBeNull();
+
+    expect(extractPullRequestNumber(undefined, { pull_request: { number: 42 } })).toBe(42);
+    expect(extractPullRequestNumber(undefined, { inputs: { pr_number: 42 } })).toBe(42);
+    expect(
+      extractPullRequestNumber(undefined, { client_payload: { pull_request_number: 42 } }),
+    ).toBe(42);
+  });
 });
 
 describe("isSelfTriggeredEvent loop prevention", () => {
@@ -2602,6 +2661,38 @@ describe("runAction end-to-end orchestration", () => {
         outcome: "ERROR",
         code: "EXECUTION_ERROR",
       }),
+    );
+  });
+
+  it("does not publish when a workflow_dispatch pull request number is not canonical", async () => {
+    const collectPullRequest = vi.fn().mockResolvedValue(createPullRequestFixture());
+    const padded = await runAction({
+      env: baseEnv({
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        "INPUT_PULL-REQUEST-NUMBER": " 42",
+      }),
+      collector: { collectPullRequest },
+      now: fixedNow,
+    });
+
+    expect(padded.verdict).toBe("ERROR");
+    expect(padded.pullRequestNumber).toBeNull();
+    expect(collectPullRequest).not.toHaveBeenCalled();
+
+    collectPullRequest.mockClear();
+    const canonical = await runAction({
+      env: baseEnv({
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        "INPUT_PULL-REQUEST-NUMBER": "42",
+      }),
+      collector: { collectPullRequest },
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+
+    expect(canonical.pullRequestNumber).toBe(42);
+    expect(collectPullRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ pullRequestNumber: 42 }),
     );
   });
 
