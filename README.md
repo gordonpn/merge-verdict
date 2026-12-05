@@ -38,6 +38,7 @@ see the [approval provider contract](docs/approval-providers.md).
 - Detects rate-limited, incomplete, or skipped reviewer runs.
 - Supports bounded exemptions for long-window quota lockouts; see the [policy contract](docs/verification-policy.md#102-long-window-rate-limits).
 - Supports distinct reviewer quorums within each configured fallback pool; see the [policy contract](docs/verification-policy.md#103-fallback-reviewer-groups).
+- Ignores waiver commands hidden in HTML comments or Markdown code; comment contents stay raw, escaped backticks stay literal, and LF, CRLF, and CR separate lines. See the [waiver contract](docs/verification-policy.md#101-head-sha-pinned-maintainer-waivers).
 - Enforces state freshness to prevent race conditions during review updates.
 - Separates the verification verdict (`PASS`) from approval emission and branch-protection recognition across configurable approval providers (`github_copilot`, `github_app`, `none`).
 

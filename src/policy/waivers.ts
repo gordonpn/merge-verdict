@@ -77,19 +77,25 @@ function normalizeWaiverTargetId(targetType: WaiverTargetType, rawTargetId: stri
 
 /**
  * Visible text on a line, and whether an HTML comment remains open after it.
- * A `<!--` or `-->` inside a single-line matched backtick span is literal.
+ * An opener inside a single-line matched backtick span is literal; comment contents are raw.
  */
 function consumeHtmlComments(line: string): { readonly visible: string; readonly open: boolean } {
-  const spans = inlineCodeSpanRanges(line);
   let visible = "";
   let index = 0;
   while (index < line.length) {
-    const openAt = indexOfMarkerOutsideSpans(line, "<!--", index, spans);
+    const remainder = line.slice(index);
+    const relativeOpenAt = indexOfMarkerOutsideSpans(
+      remainder,
+      "<!--",
+      0,
+      inlineCodeSpanRanges(remainder),
+    );
+    const openAt = relativeOpenAt === -1 ? -1 : index + relativeOpenAt;
     if (openAt === -1) {
       return { visible: visible + line.slice(index), open: false };
     }
     visible += line.slice(index, openAt);
-    const closeAt = indexOfMarkerOutsideSpans(line, "-->", openAt + 4, spans);
+    const closeAt = line.indexOf("-->", openAt + 4);
     if (closeAt === -1) {
       return { visible, open: true };
     }
@@ -104,6 +110,14 @@ function inlineCodeSpanRanges(line: string): readonly (readonly [number, number]
   let index = 0;
   while (index < line.length) {
     if (line.charAt(index) !== "`") {
+      index += 1;
+      continue;
+    }
+    let backslashes = 0;
+    for (let cursor = index - 1; cursor >= 0 && line.charAt(cursor) === "\\"; cursor--) {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 1) {
       index += 1;
       continue;
     }
@@ -144,7 +158,7 @@ function indexOfMarkerOutsideSpans(
   spans: readonly (readonly [number, number])[],
 ): number {
   let index = fromIndex;
-  while (index < line.length) {
+  while (true) {
     const at = line.indexOf(marker, index);
     if (at === -1) {
       return -1;
@@ -155,7 +169,6 @@ function indexOfMarkerOutsideSpans(
     }
     index = at + 1;
   }
-  return -1;
 }
 
 function parseWaiverCommand(line: string): {
@@ -368,7 +381,7 @@ function isNewerCandidate(
  * A command after the closing marker still applies.
  * A fence stays opaque: markers inside it do not open or close a comment.
  * Fence-like lines inside an open comment do not start a fence, so the closer still ends it.
- * A `<!--` or `-->` inside a single-line backtick span does not open or close a comment.
+ * A `<!--` inside a single-line backtick span does not open a comment; comment contents are raw.
  * A blockquote line can open a comment, and that comment still hides later commands.
  */
 export function parseMaintainerWaivers(
@@ -399,7 +412,7 @@ export function parseMaintainerWaivers(
     let listColumns: number[] = [];
     let inBlockquote = false;
     let inHtmlComment = false;
-    const lines = comment.body.split(/\r?\n/);
+    const lines = comment.body.split(/\r\n|\r|\n/);
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
       let rawLine = lines[lineIndex] ?? "";
@@ -420,7 +433,7 @@ export function parseMaintainerWaivers(
       }
       if (inHtmlComment) {
         const openedOnQuote = rawLine.trim().startsWith(">");
-        const closeAt = indexOfMarkerOutsideSpans(rawLine, "-->", 0, inlineCodeSpanRanges(rawLine));
+        const closeAt = rawLine.indexOf("-->");
         if (closeAt === -1) continue;
         const consumedRemainder = consumeHtmlComments(rawLine.slice(closeAt + 3));
         inHtmlComment = consumedRemainder.open;
