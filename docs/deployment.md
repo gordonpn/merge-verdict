@@ -444,7 +444,7 @@ The application ceiling is fixed and may reject otherwise valid larger GitHub ev
 | `GITHUB_WEBHOOK_SECRET` | Yes      | None                | Secret used to verify `X-Hub-Signature-256` webhook signatures.                                                                       |
 | `GITHUB_DISPATCH_TOKEN` | Yes      | None                | Fine-grained token or GitHub App installation token with `Actions: write` to trigger `workflow_dispatch`.                             |
 | `ALLOWED_REPOSITORIES`  | No       | Unset (all allowed) | Comma-separated `owner/repo` allowlist matched case-insensitively. Empty, whitespace-only, or comma-only values also allow all.       |
-| `WORKFLOW_ID`           | No       | `merge-verdict.yml` | Target workflow filename or numeric workflow ID without slashes, whitespace, `.`, or `..`.                                            |
+| `WORKFLOW_ID`           | No       | `merge-verdict.yml` | Target workflow filename or numeric workflow ID without slashes or whitespace; must not equal `.` or `..`.                            |
 | `DEBOUNCE_WINDOW_MS`    | No       | `5000`              | Positive integer debounce window in milliseconds (`1` to `25000`, keeping dispatch within Cloudflare's 30s `ctx.waitUntil` lifetime). |
 
 ### C. GitHub Webhook Configuration
