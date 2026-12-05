@@ -191,9 +191,9 @@ describe("automatic verdict workflow routing", () => {
     expect(resolveIf).toContain(
       'contains(fromJSON(\'["OWNER", "MEMBER", "COLLABORATOR"]\'), github.event.comment.author_association)',
     );
-    expect(resolveIf).toContain("github.event.action == 'dismissed'");
-    expect(resolveIf).toContain("github.event.sender.type == 'User'");
-    expect(resolveIf).toContain("!endsWith(github.event.sender.login, '[bot]')");
+    expect(resolveIf.replace(/\s+/g, " ")).toContain(
+      "(github.event.action == 'dismissed' && github.event.sender.type == 'User' && !endsWith(github.actor, '[bot]') && !endsWith(github.event.sender.login, '[bot]'))",
+    );
     expect(resolveIf).toContain("github.event.review.user.login == github.event.sender.login");
     const allowedReviewerBotsJson = JSON.stringify([...ALLOWED_REVIEWER_BOTS]);
     expect(resolveIf).toContain("github.event.action != 'dismissed'");
@@ -253,9 +253,13 @@ describe("automatic verdict workflow routing", () => {
     expect(resolveIf).toContain(
       "github.event.workflow_run.head_repository.full_name == github.repository",
     );
-    expect(resolveIf).toContain(
-      'contains(fromJSON(\'["ci", "coverage", "CodeQL", "DeepSeek Review", "PR-Agent"]\'), github.event.workflow_run.name)',
-    );
+    const gatedWorkflowNames = resolveIf.match(
+      /contains\(fromJSON\('([^']+)'\),\s*github\.event\.workflow_run\.name\)/,
+    )?.[1];
+    expect(gatedWorkflowNames).toBeDefined();
+    if (gatedWorkflowNames !== undefined) {
+      expect(JSON.parse(gatedWorkflowNames)).toEqual([...ALLOWED_WORKFLOW_RUN_NAMES]);
+    }
 
     const parsedWorkflowForConcurrency = parse(rawWorkflow) as {
       jobs?: {
