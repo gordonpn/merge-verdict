@@ -83,7 +83,7 @@ describe("automatic verdict workflow routing", () => {
     expect(new Set(declaredWorkflows)).toEqual(ALLOWED_WORKFLOW_RUN_NAMES);
   });
 
-  it("pins actions/checkout to the default branch under pull_request_target", () => {
+  it("pins actions/checkout to the default branch for trusted evaluation", () => {
     const raw = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
     const workflow = parse(raw) as {
       jobs?: {
@@ -163,12 +163,7 @@ describe("automatic verdict workflow routing", () => {
       };
     };
 
-    expect(workflow.on?.pull_request_target?.types).toEqual([
-      "opened",
-      "synchronize",
-      "reopened",
-      "ready_for_review",
-    ]);
+    expect(workflow.on?.pull_request_target).toBeUndefined();
     expect(workflow.on?.pull_request_review?.types).toEqual(["submitted", "edited", "dismissed"]);
     expect(workflow.on?.pull_request_review_comment?.types).toEqual([
       "created",
