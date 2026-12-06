@@ -2,6 +2,14 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-12-04: Reject dot-segment workflow identifiers
+
+- Decision: Reject workflow ids `.` and `..` from dispatcher options and Worker bindings before enqueueing or fetching. Filenames and numeric ids that contain other dots stay valid.
+- Rationale: `encodeURIComponent` leaves dots unchanged, so `/actions/workflows/../dispatches` normalizes to `/actions/dispatches` after the webhook has already returned HTTP 202.
+- Rejected alternatives: Percent-encoding dots would also change valid filenames such as `merge-verdict.yml`. Checking the normalized URL after `fetch` would still enqueue a request to the wrong endpoint.
+- Evidence: Dispatcher tests reject `.` and `..`, including surrounding whitespace, without calling fetch. Worker tests return HTTP 500 without `waitUntil` or fetch. The default filename and a numeric id still target the exact dispatch endpoint and payload.
+- Origin: [Dot-segment workflow identifiers](https://github.com/gordonpn/merge-verdict/issues/187).
+
 ## 2026-12-02: Count distinct quorum members within independent fallback pools
 
 - Decision: Count each reviewer once per fallback pool, including waived stale completions, and keep pools independent. Only the members consumed to satisfy `minCompleted` add to `exemptedReviewerIds` or `appliedWaivers`, while every configured group member stays subject to Condition 3 findings and Condition 4 blocking verdicts.
