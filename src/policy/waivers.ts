@@ -75,6 +75,40 @@ function normalizeWaiverTargetId(targetType: WaiverTargetType, rawTargetId: stri
   return `${rawTargetId.slice(0, slashIndex).toLowerCase()}/${rawTargetId.slice(slashIndex + 1)}`;
 }
 
+function findFirstUnescapedBacktick(line: string, start: number, end: number): number {
+  let backslashes = 0;
+  for (let cursor = start; cursor < end; cursor++) {
+    const ch = line.charAt(cursor);
+    if (ch === "\\") {
+      backslashes += 1;
+      continue;
+    }
+    if (ch === "`" && backslashes % 2 === 0) {
+      return cursor;
+    }
+    backslashes = 0;
+  }
+  return -1;
+}
+
+function findClosingBacktickRun(line: string, fromIndex: number, runLength: number): number {
+  let cursor = fromIndex;
+  while (cursor < line.length) {
+    if (line.charAt(cursor) !== "`") {
+      cursor += 1;
+      continue;
+    }
+    const candidate = cursor;
+    while (cursor < line.length && line.charAt(cursor) === "`") {
+      cursor += 1;
+    }
+    if (cursor - candidate === runLength) {
+      return cursor;
+    }
+  }
+  return -1;
+}
+
 /**
  * Visible text on a line, and whether an HTML comment remains open after it.
  * An opener inside a single-line matched backtick span is literal; comment contents are raw.
@@ -82,93 +116,46 @@ function normalizeWaiverTargetId(targetType: WaiverTargetType, rawTargetId: stri
 function consumeHtmlComments(line: string): { readonly visible: string; readonly open: boolean } {
   let visible = "";
   let index = 0;
+  const unclosedRunLengths = new Set<number>();
+
   while (index < line.length) {
-    const remainder = line.slice(index);
-    const relativeOpenAt = indexOfMarkerOutsideSpans(
-      remainder,
-      "<!--",
-      0,
-      inlineCodeSpanRanges(remainder),
-    );
-    const openAt = relativeOpenAt === -1 ? -1 : index + relativeOpenAt;
+    const openAt = line.indexOf("<!--", index);
     if (openAt === -1) {
       return { visible: visible + line.slice(index), open: false };
     }
-    visible += line.slice(index, openAt);
-    const closeAt = line.indexOf("-->", openAt + 4);
-    if (closeAt === -1) {
-      return { visible, open: true };
+
+    const tickAt = findFirstUnescapedBacktick(line, index, openAt);
+    if (tickAt === -1) {
+      visible += line.slice(index, openAt);
+      const closeAt = line.indexOf("-->", openAt + 4);
+      if (closeAt === -1) {
+        return { visible, open: true };
+      }
+      index = closeAt + 3;
+      continue;
     }
-    index = closeAt + 3;
+
+    let runEnd = tickAt + 1;
+    while (runEnd < line.length && line.charAt(runEnd) === "`") {
+      runEnd += 1;
+    }
+    const runLength = runEnd - tickAt;
+
+    const spanEnd = unclosedRunLengths.has(runLength)
+      ? -1
+      : findClosingBacktickRun(line, runEnd, runLength);
+    if (spanEnd !== -1) {
+      visible += line.slice(index, spanEnd);
+      index = spanEnd;
+      continue;
+    }
+
+    unclosedRunLengths.add(runLength);
+    visible += line.slice(index, runEnd);
+    index = runEnd;
   }
+
   return { visible, open: false };
-}
-
-/** Inclusive-exclusive ranges of single-line backtick spans. An unclosed run stays literal. */
-function inlineCodeSpanRanges(line: string): readonly (readonly [number, number])[] {
-  const ranges: Array<readonly [number, number]> = [];
-  let index = 0;
-  while (index < line.length) {
-    if (line.charAt(index) !== "`") {
-      index += 1;
-      continue;
-    }
-    let backslashes = 0;
-    for (let cursor = index - 1; cursor >= 0 && line.charAt(cursor) === "\\"; cursor--) {
-      backslashes += 1;
-    }
-    if (backslashes % 2 === 1) {
-      index += 1;
-      continue;
-    }
-    const openStart = index;
-    while (index < line.length && line.charAt(index) === "`") {
-      index += 1;
-    }
-    const runLength = index - openStart;
-    let cursor = index;
-    let closeStart = -1;
-    while (cursor < line.length) {
-      if (line.charAt(cursor) !== "`") {
-        cursor += 1;
-        continue;
-      }
-      const candidate = cursor;
-      while (cursor < line.length && line.charAt(cursor) === "`") {
-        cursor += 1;
-      }
-      if (cursor - candidate === runLength) {
-        closeStart = candidate;
-        break;
-      }
-    }
-    if (closeStart === -1) {
-      continue;
-    }
-    ranges.push([openStart, closeStart + runLength]);
-    index = closeStart + runLength;
-  }
-  return ranges;
-}
-
-function indexOfMarkerOutsideSpans(
-  line: string,
-  marker: string,
-  fromIndex: number,
-  spans: readonly (readonly [number, number])[],
-): number {
-  let index = fromIndex;
-  while (true) {
-    const at = line.indexOf(marker, index);
-    if (at === -1) {
-      return -1;
-    }
-    const insideSpan = spans.some(([start, end]) => at >= start && at < end);
-    if (!insideSpan) {
-      return at;
-    }
-    index = at + 1;
-  }
 }
 
 function parseWaiverCommand(line: string): {
