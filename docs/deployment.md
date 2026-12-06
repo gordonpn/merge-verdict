@@ -354,9 +354,10 @@ jobs:
 
 ### C. Privileged Execution Path for Fork Pull Requests
 
-For fork contributions and Dependabot PRs under default GitHub security settings, `pull_request` workflows execute with a read-only token and cannot write check runs or submit PR reviews. To support external contributors safely:
+For fork contributions and Dependabot PRs under default GitHub security settings, `pull_request` workflows execute with a read-only token and cannot write check runs or submit PR reviews. Note that GitHub's default public-repository Actions execution policy blocks `pull_request_target` at startup (`startup_failure` with zero jobs) unless explicitly overridden in repository Actions settings.
 
-- Follow the base-only `pull_request_target` pattern documented in `docs/security.md`.
+- Public repositories keeping the default Actions policy should omit `pull_request_target` and refresh fork PRs via collaborator `issue_comment`, `workflow_dispatch`, or the optional webhook relay.
+- Repositories that explicitly override the Actions execution policy to permit `pull_request_target` must follow the base-only `pull_request_target` pattern documented in `docs/security.md`.
 - Never check out or execute code from the untrusted fork PR branch inside a privileged runner.
 - The verifier executes purely against collected API payloads while checking out only the trusted base branch.
 
