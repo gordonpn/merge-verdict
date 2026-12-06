@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   ConfigValidationError,
   createDefaultConfig,
@@ -669,6 +669,113 @@ required_reviewer_groups:
     reviewers: [pr-agent]
 `),
     ).toThrow();
+  });
+
+  it("rejects a reviewer group subject that collides with another group's name", () => {
+    const collidingGroups: readonly {
+      readonly groups: readonly { readonly name?: string; readonly reviewers: readonly string[] }[];
+      readonly message: string;
+    }[] = [
+      {
+        groups: [{ reviewers: ["a", "b"] }, { name: "a,b", reviewers: ["c"] }],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "a,b".',
+      },
+      {
+        groups: [{ name: "A,B", reviewers: ["c"] }, { reviewers: ["b", "a"] }],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "A,B".',
+      },
+      {
+        groups: [
+          { name: "other", reviewers: ["a", "b"] },
+          { name: "a,b", reviewers: ["c"] },
+        ],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "a,b".',
+      },
+    ];
+
+    for (const collidingGroup of collidingGroups) {
+      const result = MergeVerdictConfigSchema.safeParse({
+        requiredReviewerGroups: collidingGroup.groups,
+      });
+      expect(result.success).toBe(false);
+      if (result.success) continue;
+      expect(result.error.issues.map((issue) => issue.message)).toContain(collidingGroup.message);
+    }
+  });
+
+  it("bounds name normalization when validating many distinct reviewer groups", () => {
+    const groups = Array.from({ length: 500 }, (_, index) => ({
+      name: `pool-${index}`,
+      reviewers: [`reviewer-${index}`],
+    }));
+    const normalize = vi.spyOn(String.prototype, "toLowerCase");
+
+    const result = MergeVerdictConfigSchema.safeParse({ requiredReviewerGroups: groups });
+    const normalizations = normalize.mock.calls.length;
+    normalize.mockRestore();
+
+    expect(result.success).toBe(true);
+    expect(normalizations).toBeLessThan(groups.length * 10);
+  });
+
+  it("preserves duplicate-name and collision diagnostics while excluding only self matches", () => {
+    const result = MergeVerdictConfigSchema.safeParse({
+      requiredReviewerGroups: [
+        { name: "a,b", reviewers: ["b", "a"] },
+        { name: "A,B", reviewers: ["c"] },
+        { reviewers: ["a", "b"] },
+      ],
+    });
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.issues).toEqual([
+      {
+        code: "custom",
+        path: ["requiredReviewerGroups", 1, "name"],
+        message: 'Duplicate reviewer group name "A,B".',
+      },
+      {
+        code: "custom",
+        path: ["requiredReviewerGroups", 0, "reviewers"],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "A,B".',
+      },
+      {
+        code: "custom",
+        path: ["requiredReviewerGroups", 2, "reviewers"],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "a,b".',
+      },
+      {
+        code: "custom",
+        path: ["requiredReviewerGroups", 2, "reviewers"],
+        message: 'Reviewer group subject "a,b" collides with reviewer group name "A,B".',
+      },
+    ]);
+  });
+
+  it("accepts reviewer group names that do not equal another group's joined members", () => {
+    const config = MergeVerdictConfigSchema.parse({
+      requiredReviewerGroups: [
+        { name: "security", reviewers: ["alice", "bob"] },
+        { reviewers: ["b", "a"] },
+        { name: "b,a", reviewers: ["c"] },
+      ],
+    });
+
+    expect(config.requiredReviewerGroups).toEqual([
+      { name: "security", minCompleted: 1, reviewers: ["alice", "bob"] },
+      { minCompleted: 1, reviewers: ["b", "a"] },
+      { name: "b,a", minCompleted: 1, reviewers: ["c"] },
+    ]);
+
+    const ownSubject = MergeVerdictConfigSchema.parse({
+      requiredReviewerGroups: [
+        { name: "a,b", reviewers: ["a", "b"] },
+        { name: "security", reviewers: ["alice"] },
+      ],
+    });
+    expect(ownSubject.requiredReviewerGroups[0]?.name).toBe("a,b");
+    expect(ownSubject.requiredReviewerGroups[1]?.reviewers).toEqual(["alice"]);
   });
 
   it("parses valid long_window_rate_limit_timeout_minutes", () => {

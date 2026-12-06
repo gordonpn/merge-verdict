@@ -34,6 +34,14 @@ This document records non-obvious engineering and implementation decisions made 
 - Evidence: Regression tests reproduce edited persistent timestamps, ignored newer quota comments, non-head Codex timestamps, and short-retry classification. Coverage checks retain existing thresholds.
 - Origin: [Long-window rate-limit timeouts](https://github.com/gordonpn/merge-verdict/issues/206).
 
+## 2026-12-04: Reject reviewer group names that match another group's joined members
+
+- Decision: Reject configuration when an explicit reviewer group name equals, case-insensitively, another group's joined members. Joined members are the reviewers after exact deduplication, default sort, and comma join. A group may still use a name equal to its own joined members.
+- Rationale: An unnamed group uses that joined string as its reason subject. Reusing it as another group's name makes condition reasons ambiguous. Comparing every group's joined members, not only unnamed groups, matches the rule that names must not equal another group's joined members.
+- Rejected alternatives: Changing evaluator subject formatting would alter existing reason identities. Exact-case comparison would diverge from the duplicate-name check. Limiting the check to unnamed groups would still allow a name to equal a named group's joined members.
+- Evidence: Config parse tests cover the colliding unnamed pair, case-insensitive and sorted member order, a named group's joined members, and unique names that do not collide.
+- Origin: [Reviewer group subject collision](https://github.com/gordonpn/merge-verdict/issues/278).
+
 ## 2026-11-30: Bound large comment histories and update the trusted publisher pin
 
 - Decision: Keep the comment-list subprocess buffer at 32 MiB and update the workflow's immutable publisher checkout to the committed buffer fix. Responses above that bound fail before the publisher's separate comment or provenance creation; upstream may already have posted its persistent review.
