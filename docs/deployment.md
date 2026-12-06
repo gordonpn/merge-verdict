@@ -429,7 +429,7 @@ GitHub Actions does not natively trigger on `pull_request_review_thread` events.
 `bridgeWorker.fetch(request, env, ctx)` validates incoming requests fail-closed:
 
 1. Rejects non-`POST` requests with HTTP `405`.
-2. Returns HTTP `500` when required bindings are missing or invalid.
+2. Returns HTTP `500` when required bindings are missing or invalid, including a `WORKFLOW_ID` of `.` or `..`, before debounce or dispatch.
 3. Rejects missing or malformed `X-Hub-Signature-256` before reading the body. Streams at most 1 MiB (1,048,576 bytes), independent of `Content-Length`, returning an empty HTTP `413` when exceeded. `readVerifiedWebhookBody` verifies HMAC over these exact bytes (empty HTTP `401` on failure), then the handler parses those same bytes without rereading the request.
 4. Ignores events other than `pull_request_review_thread` and actions other than `resolved` or `unresolved` with HTTP `200`.
 5. Validates `repository.full_name`, `repository.default_branch`, `pull_request.number`, and `pull_request.head.sha` (HTTP `400` on invalid payloads), then enforces `ALLOWED_REPOSITORIES` (HTTP `403` when restricted).
@@ -444,7 +444,7 @@ The application ceiling is fixed and may reject otherwise valid larger GitHub ev
 | `GITHUB_WEBHOOK_SECRET` | Yes      | None                | Secret used to verify `X-Hub-Signature-256` webhook signatures.                                                                       |
 | `GITHUB_DISPATCH_TOKEN` | Yes      | None                | Fine-grained token or GitHub App installation token with `Actions: write` to trigger `workflow_dispatch`.                             |
 | `ALLOWED_REPOSITORIES`  | No       | Unset (all allowed) | Comma-separated `owner/repo` allowlist matched case-insensitively. Empty, whitespace-only, or comma-only values also allow all.       |
-| `WORKFLOW_ID`           | No       | `merge-verdict.yml` | Target workflow filename or numeric workflow ID without slashes.                                                                      |
+| `WORKFLOW_ID`           | No       | `merge-verdict.yml` | Target workflow filename or numeric workflow ID without slashes or whitespace; must not equal `.` or `..`.                            |
 | `DEBOUNCE_WINDOW_MS`    | No       | `5000`              | Positive integer debounce window in milliseconds (`1` to `25000`, keeping dispatch within Cloudflare's 30s `ctx.waitUntil` lifetime). |
 
 ### C. GitHub Webhook Configuration
