@@ -75,22 +75,86 @@ function normalizeWaiverTargetId(targetType: WaiverTargetType, rawTargetId: stri
   return `${rawTargetId.slice(0, slashIndex).toLowerCase()}/${rawTargetId.slice(slashIndex + 1)}`;
 }
 
-/** Visible text on a line, and whether an HTML comment remains open after it. */
+function findFirstUnescapedBacktick(line: string, start: number, end: number): number {
+  let backslashes = 0;
+  for (let cursor = start; cursor < end; cursor++) {
+    const ch = line.charAt(cursor);
+    if (ch === "\\") {
+      backslashes += 1;
+      continue;
+    }
+    if (ch === "`" && backslashes % 2 === 0) {
+      return cursor;
+    }
+    backslashes = 0;
+  }
+  return -1;
+}
+
+function findClosingBacktickRun(line: string, fromIndex: number, runLength: number): number {
+  let cursor = fromIndex;
+  while (cursor < line.length) {
+    if (line.charAt(cursor) !== "`") {
+      cursor += 1;
+      continue;
+    }
+    const candidate = cursor;
+    while (cursor < line.length && line.charAt(cursor) === "`") {
+      cursor += 1;
+    }
+    if (cursor - candidate === runLength) {
+      return cursor;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Visible text on a line, and whether an HTML comment remains open after it.
+ * An opener inside a single-line matched backtick span is literal; comment contents are raw.
+ */
 function consumeHtmlComments(line: string): { readonly visible: string; readonly open: boolean } {
   let visible = "";
   let index = 0;
+  const unclosedRunLengths = new Set<number>();
+
   while (index < line.length) {
     const openAt = line.indexOf("<!--", index);
     if (openAt === -1) {
       return { visible: visible + line.slice(index), open: false };
     }
-    visible += line.slice(index, openAt);
-    const closeAt = line.indexOf("-->", openAt + 4);
-    if (closeAt === -1) {
-      return { visible, open: true };
+
+    const tickAt = findFirstUnescapedBacktick(line, index, openAt);
+    if (tickAt === -1) {
+      visible += line.slice(index, openAt);
+      const closeAt = line.indexOf("-->", openAt + 4);
+      if (closeAt === -1) {
+        return { visible, open: true };
+      }
+      index = closeAt + 3;
+      continue;
     }
-    index = closeAt + 3;
+
+    let runEnd = tickAt + 1;
+    while (runEnd < line.length && line.charAt(runEnd) === "`") {
+      runEnd += 1;
+    }
+    const runLength = runEnd - tickAt;
+
+    const spanEnd = unclosedRunLengths.has(runLength)
+      ? -1
+      : findClosingBacktickRun(line, runEnd, runLength);
+    if (spanEnd !== -1) {
+      visible += line.slice(index, spanEnd);
+      index = spanEnd;
+      continue;
+    }
+
+    unclosedRunLengths.add(runLength);
+    visible += line.slice(index, runEnd);
+    index = runEnd;
   }
+
   return { visible, open: false };
 }
 
@@ -303,6 +367,8 @@ function isNewerCandidate(
  * Comment markers are scanned in order. An unclosed marker hides the rest of the comment.
  * A command after the closing marker still applies.
  * A fence stays opaque: markers inside it do not open or close a comment.
+ * Fence-like lines inside an open comment do not start a fence, so the closer still ends it.
+ * A `<!--` inside a single-line backtick span does not open a comment; comment contents are raw.
  * A blockquote line can open a comment, and that comment still hides later commands.
  */
 export function parseMaintainerWaivers(
@@ -333,7 +399,7 @@ export function parseMaintainerWaivers(
     let listColumns: number[] = [];
     let inBlockquote = false;
     let inHtmlComment = false;
-    const lines = comment.body.split(/\r?\n/);
+    const lines = comment.body.split(/\r\n|\r|\n/);
 
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
       let rawLine = lines[lineIndex] ?? "";
@@ -353,14 +419,6 @@ export function parseMaintainerWaivers(
         continue;
       }
       if (inHtmlComment) {
-        const openingFence = detectOpeningFence(rawLine, listColumns[listColumns.length - 1] ?? 0);
-        if (openingFence !== null) {
-          inBlockquote = false;
-          activeFenceChar = openingFence.char;
-          activeFenceLength = openingFence.length;
-          activeFenceIndent = openingFence.indent;
-          continue;
-        }
         const openedOnQuote = rawLine.trim().startsWith(">");
         const closeAt = rawLine.indexOf("-->");
         if (closeAt === -1) continue;
