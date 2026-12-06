@@ -666,58 +666,187 @@ describe("automatic verdict workflow routing", () => {
     }
   });
 
-  it("gates workflow_dispatch without null coercion and writes step summary on invalid PR numbers", () => {
+  it("gates workflow_dispatch without null coercion and reports errors across output, summary, and API failures", async () => {
+    const { chmodSync, copyFileSync, existsSync, mkdirSync } = await import("node:fs");
     const raw = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
     const workflow = parse(raw) as {
       jobs?: {
         "resolve-head"?: {
           if?: string;
+          outputs?: Record<string, string>;
           steps?: Array<{ run?: string }>;
         };
       };
     };
 
-    const resolveIf = workflow.jobs?.["resolve-head"]?.if ?? "";
+    const resolveHead = workflow.jobs?.["resolve-head"];
+    expect(resolveHead?.outputs).toEqual({
+      sha: ["$", "{{ steps.head.outputs.sha }}"].join(""),
+      error: ["$", "{{ steps.head.outputs.error }}"].join(""),
+    });
+
+    const resolveIf = resolveHead?.if ?? "";
     expect(resolveIf).toContain("github.event_name == 'workflow_dispatch'");
     expect(resolveIf).not.toContain("inputs.pull_request_number != null");
+    // Self-bot actors remain excluded even on workflow_dispatch to prevent recursive dispatch loops.
+    expect(resolveIf).toContain(
+      "(github.event_name == 'workflow_run' || github.event_name == 'check_run' ||\n  (github.actor != 'merge-verdict[bot]'",
+    );
+    expect(resolveIf).toContain("github.actor != 'github-actions[bot]'");
+    expect(resolveIf).toContain("github.actor != 'dependabot[bot]'");
 
-    const resolveScript = workflow.jobs?.["resolve-head"]?.steps?.[0]?.run;
+    const resolveScript = resolveHead?.steps?.[0]?.run;
     expect(resolveScript).toBeDefined();
     if (resolveScript === undefined) {
       return;
     }
     expect(resolveScript).toContain('>> "$GITHUB_STEP_SUMMARY"');
+    expect(resolveScript).toContain('>> "$GITHUB_OUTPUT"');
+
+    const formatExpectedSummary = (reason: string): string =>
+      [
+        "## Merge Verdict: ERROR",
+        "",
+        "- **Stage:** Pre-evaluation head resolution",
+        `- **Reason:** ${reason}`,
+        "- **Check Run:** Not published (no trusted pull request head could be resolved)",
+        "",
+      ].join("\n");
 
     const tempDir = mkdtempSync(join(tmpdir(), "merge-verdict-resolve-head-"));
     try {
-      for (const invalidPr of ["0", "", "abc"]) {
-        const summaryPath = join(tempDir, `summary-${invalidPr || "empty"}.md`);
-        const outputPath = join(tempDir, `output-${invalidPr || "empty"}.txt`);
+      const binDir = join(tempDir, "bin");
+      mkdirSync(binDir);
+      const fixturesDir = join(workflowDirectory, "..", "..", "tests", "fixtures", "resolve-head");
+      const ghStubPath = join(binDir, "gh");
+      const sleepStubPath = join(binDir, "sleep");
+      copyFileSync(join(fixturesDir, "gh-stub.sh"), ghStubPath);
+      copyFileSync(join(fixturesDir, "sleep-stub.sh"), sleepStubPath);
+      chmodSync(ghStubPath, 0o755);
+      chmodSync(sleepStubPath, 0o755);
+
+      let caseIndex = 0;
+      const runResolveScript = (options: {
+        prNumber: string;
+        includeSummary?: boolean;
+        extraEnv?: Record<string, string>;
+      }) => {
+        caseIndex += 1;
+        const caseDir = join(tempDir, `case-${caseIndex}`);
+        mkdirSync(caseDir);
+        const outputPath = join(caseDir, "output.txt");
+        const summaryPath = join(caseDir, "summary.md");
+        const ghLogPath = join(caseDir, "gh.log");
+        const sleepLogPath = join(caseDir, "sleep.log");
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH ?? ""}`,
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_REPOSITORY: "gordonpn/merge-verdict",
+          PR_NUMBER: options.prNumber,
+          STUB_GH_LOG: ghLogPath,
+          STUB_SLEEP_LOG: sleepLogPath,
+          ...options.extraEnv,
+        };
+        if (options.includeSummary === false) {
+          delete env.GITHUB_STEP_SUMMARY;
+        } else {
+          env.GITHUB_STEP_SUMMARY = summaryPath;
+        }
         const result = spawnSync("bash", ["-euo", "pipefail", "-c", resolveScript], {
           encoding: "utf8",
-          env: {
-            ...process.env,
-            GITHUB_OUTPUT: outputPath,
-            GITHUB_STEP_SUMMARY: summaryPath,
-            PR_NUMBER: invalidPr,
-          },
+          env,
         });
+        return {
+          result,
+          outputPath,
+          summaryPath,
+          ghLogPath,
+          sleepLogPath,
+        };
+      };
 
-        expect(result.status).toBe(1);
-        expect(result.stdout).toContain(
-          "::error::Expected a canonical positive pull request number.",
-        );
-        expect(readFileSync(summaryPath, "utf8")).toBe(
-          [
-            "## Merge Verdict: ERROR",
-            "",
-            "- **Stage:** Pre-evaluation head resolution",
-            "- **Reason:** Expected a canonical positive pull request number.",
-            "- **Check Run:** Not published (no trusted pull request head could be resolved)",
-            "",
-          ].join("\n"),
-        );
+      const invalidMessage = "Expected a canonical positive pull request number.";
+      for (const invalidPr of ["0", "", "abc"]) {
+        const run = runResolveScript({ prNumber: invalidPr });
+        expect(run.result.status).toBe(1);
+        expect(run.result.stdout).toContain(`::error::${invalidMessage}`);
+        expect(readFileSync(run.outputPath, "utf8")).toBe(`error=${invalidMessage}\n`);
+        expect(readFileSync(run.summaryPath, "utf8")).toBe(formatExpectedSummary(invalidMessage));
       }
+
+      const noSummaryRun = runResolveScript({ prNumber: "0", includeSummary: false });
+      expect(noSummaryRun.result.status).toBe(1);
+      expect(noSummaryRun.result.stdout).toContain(`::error::${invalidMessage}`);
+      expect(readFileSync(noSummaryRun.outputPath, "utf8")).toBe(`error=${invalidMessage}\n`);
+      expect(existsSync(noSummaryRun.summaryPath)).toBe(false);
+
+      const apiFailureMessage =
+        "Unable to resolve the PR head. Verify PR access or redispatch after GitHub recovers.";
+      const nonRetryableRun = runResolveScript({
+        prNumber: "296",
+        extraEnv: {
+          STUB_GH_EXIT: "1",
+          STUB_GH_STDERR: "gh: Not Found (HTTP 404)",
+        },
+      });
+      expect(nonRetryableRun.result.status).toBe(1);
+      expect(nonRetryableRun.result.stdout).toContain(`::error::${apiFailureMessage}`);
+      expect(nonRetryableRun.result.stderr).toContain("gh: Not Found (HTTP 404)");
+      expect(readFileSync(nonRetryableRun.outputPath, "utf8")).toBe(`error=${apiFailureMessage}\n`);
+      expect(readFileSync(nonRetryableRun.summaryPath, "utf8")).toBe(
+        formatExpectedSummary(apiFailureMessage),
+      );
+      expect(readFileSync(nonRetryableRun.ghLogPath, "utf8").trim().split("\n")).toHaveLength(1);
+
+      const retryExhaustedRun = runResolveScript({
+        prNumber: "296",
+        extraEnv: {
+          STUB_GH_EXIT: "1",
+          STUB_GH_STDERR: "gh: Bad Gateway (HTTP 502)",
+        },
+      });
+      expect(retryExhaustedRun.result.status).toBe(1);
+      expect(retryExhaustedRun.result.stdout).toContain(`::error::${apiFailureMessage}`);
+      expect(retryExhaustedRun.result.stderr).toContain("gh: Bad Gateway (HTTP 502)");
+      expect(readFileSync(retryExhaustedRun.outputPath, "utf8")).toBe(
+        `error=${apiFailureMessage}\n`,
+      );
+      expect(readFileSync(retryExhaustedRun.summaryPath, "utf8")).toBe(
+        formatExpectedSummary(apiFailureMessage),
+      );
+      expect(readFileSync(retryExhaustedRun.ghLogPath, "utf8").trim().split("\n")).toHaveLength(3);
+      expect(readFileSync(retryExhaustedRun.sleepLogPath, "utf8").trim().split("\n")).toEqual([
+        "1",
+        "2",
+      ]);
+
+      const invalidShaMessage = "GitHub did not return a valid pull request head SHA.";
+      const invalidShaRun = runResolveScript({
+        prNumber: "296",
+        extraEnv: {
+          STUB_GH_EXIT: "0",
+          STUB_GH_STDOUT: "not-a-40-char-sha",
+        },
+      });
+      expect(invalidShaRun.result.status).toBe(1);
+      expect(invalidShaRun.result.stdout).toContain(`::error::${invalidShaMessage}`);
+      expect(readFileSync(invalidShaRun.outputPath, "utf8")).toBe(`error=${invalidShaMessage}\n`);
+      expect(readFileSync(invalidShaRun.summaryPath, "utf8")).toBe(
+        formatExpectedSummary(invalidShaMessage),
+      );
+
+      const validSha = "0123456789abcdef0123456789abcdef01234567";
+      const validShaRun = runResolveScript({
+        prNumber: "296",
+        extraEnv: {
+          STUB_GH_EXIT: "0",
+          STUB_GH_STDOUT: validSha,
+        },
+      });
+      expect(validShaRun.result.status).toBe(0);
+      expect(readFileSync(validShaRun.outputPath, "utf8")).toBe(`sha=${validSha}\n`);
+      expect(existsSync(validShaRun.summaryPath)).toBe(false);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
