@@ -116,10 +116,11 @@ function findClosingBacktickRun(line: string, fromIndex: number, runLength: numb
 function consumeHtmlComments(line: string): { readonly visible: string; readonly open: boolean } {
   let visible = "";
   let index = 0;
+  let openAt = -1;
   const unclosedRunLengths = new Set<number>();
 
   while (index < line.length) {
-    const openAt = line.indexOf("<!--", index);
+    if (openAt < index) openAt = line.indexOf("<!--", index);
     if (openAt === -1) {
       return { visible: visible + line.slice(index), open: false };
     }

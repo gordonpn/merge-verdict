@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { GitHubConversationComment } from "../../src/collector/github-collector.js";
 import {
   isAuthorizedWaiverActor,
@@ -468,6 +468,33 @@ describe("parseMaintainerWaivers", () => {
 
     expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
     expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it("finds a trailing comment opener only once across consecutive code spans", () => {
+    const line = `${"`x` ".repeat(24)}<!--`;
+    const body = [
+      line,
+      `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Inside comment`,
+      "-->",
+      `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason After comment`,
+    ].join("\n");
+    const indexOf = String.prototype.indexOf;
+    let openerSearches = 0;
+    const spy = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (
+      this: string,
+      search: string,
+      position?: number,
+    ): number {
+      if (this === line && search === "<!--") openerSearches += 1;
+      return indexOf.call(this, search, position);
+    });
+    try {
+      const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+      expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(openerSearches).toBe(1);
   });
 
   it("does not let an unterminated HTML marker inside a fence hide a later waiver", () => {
