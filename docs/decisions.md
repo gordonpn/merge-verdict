@@ -11,6 +11,14 @@ This document records non-obvious engineering and implementation decisions made 
 - Evidence: Workflow contract tests assert both the absence of `pull_request_target` and the exact sorted trigger set; `actionlint` validates the updated workflow definition.
 - Origin: [Option B workflow trigger adjustment](https://github.com/gordonpn/merge-verdict/issues/74), [remove pull_request_target PR](https://github.com/gordonpn/merge-verdict/pull/295).
 
+## 2026-12-04: Reject dot-segment workflow identifiers
+
+- Decision: Reject workflow ids `.` and `..` from dispatcher options and Worker bindings before enqueueing or fetching. Filenames and numeric ids that contain other dots stay valid.
+- Rationale: `encodeURIComponent` leaves dots unchanged, so `/actions/workflows/../dispatches` normalizes to `/actions/dispatches` after the webhook has already returned HTTP 202.
+- Rejected alternatives: Percent-encoding dots would also change valid filenames such as `merge-verdict.yml`. Checking the normalized URL after `fetch` would still enqueue a request to the wrong endpoint.
+- Evidence: Dispatcher tests reject `.` and `..`, including surrounding whitespace, without calling fetch. Worker tests return HTTP 500 without `waitUntil` or fetch. The default filename and a numeric id still target the exact dispatch endpoint and payload.
+- Origin: [Dot-segment workflow identifiers](https://github.com/gordonpn/merge-verdict/issues/187).
+
 ## 2026-12-02: Count distinct quorum members within independent fallback pools
 
 - Decision: Count each reviewer once per fallback pool, including waived stale completions, and keep pools independent. Only the members consumed to satisfy `minCompleted` add to `exemptedReviewerIds` or `appliedWaivers`, while every configured group member stays subject to Condition 3 findings and Condition 4 blocking verdicts.
@@ -34,6 +42,14 @@ This document records non-obvious engineering and implementation decisions made 
 - Rejected alternatives: Combining timestamps from separate artifacts or silently reducing timeout defaults weakens the evidence boundary.
 - Evidence: Regression tests reproduce edited persistent timestamps, ignored newer quota comments, non-head Codex timestamps, and short-retry classification. Coverage checks retain existing thresholds.
 - Origin: [Long-window rate-limit timeouts](https://github.com/gordonpn/merge-verdict/issues/206).
+
+## 2026-12-04: Reject reviewer group names that match another group's joined members
+
+- Decision: Reject configuration when an explicit reviewer group name equals, case-insensitively, another group's joined members. Joined members are the reviewers after exact deduplication, default sort, and comma join. A group may still use a name equal to its own joined members.
+- Rationale: An unnamed group uses that joined string as its reason subject. Reusing it as another group's name makes condition reasons ambiguous. Comparing every group's joined members, not only unnamed groups, matches the rule that names must not equal another group's joined members.
+- Rejected alternatives: Changing evaluator subject formatting would alter existing reason identities. Exact-case comparison would diverge from the duplicate-name check. Limiting the check to unnamed groups would still allow a name to equal a named group's joined members.
+- Evidence: Config parse tests cover the colliding unnamed pair, case-insensitive and sorted member order, a named group's joined members, and unique names that do not collide.
+- Origin: [Reviewer group subject collision](https://github.com/gordonpn/merge-verdict/issues/278).
 
 ## 2026-11-30: Bound large comment histories and update the trusted publisher pin
 

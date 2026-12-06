@@ -188,6 +188,53 @@ describe("createWorkflowDispatcher", () => {
     expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
   });
 
+  it.each([".", "..", " . ", " .. "])(
+    "rejects dot-segment workflow id %j before fetch",
+    (workflowId) => {
+      const fetchMock = vi.fn<typeof fetch>();
+      expect(() =>
+        createWorkflowDispatcher({
+          token: DISPATCH_TOKEN,
+          workflowId,
+          fetch: fetchMock,
+        }),
+      ).toThrow(/WORKFLOW_ID/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["the default workflow", undefined, "merge-verdict.yml"],
+    ["a filename workflow id", "merge-verdict.yml", "merge-verdict.yml"],
+    ["a numeric workflow id", "12345678", "12345678"],
+  ] as const)(
+    "retains the workflow_dispatch endpoint for %s",
+    async (_label, workflowId, expectedId) => {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const dispatch = createWorkflowDispatcher(
+        workflowId === undefined
+          ? { token: DISPATCH_TOKEN, fetch: fetchMock }
+          : { token: DISPATCH_TOKEN, workflowId, fetch: fetchMock },
+      );
+
+      await dispatch(createDispatchInput());
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0] ?? [];
+      expect(url).toBe(
+        `https://api.github.com/repos/octocat/hello-world/actions/workflows/${expectedId}/dispatches`,
+      );
+      expect(JSON.parse(String(init?.body))).toEqual({
+        ref: "main",
+        inputs: {
+          pull_request_number: "42",
+        },
+      });
+    },
+  );
+
   it("validates dispatcher configuration and dispatch inputs", async () => {
     expect(() => createWorkflowDispatcher({ token: "" })).toThrow();
     expect(() =>
@@ -391,6 +438,8 @@ describe("bridgeWorker webhook handler", () => {
     ["oversized DEBOUNCE_WINDOW_MS", { DEBOUNCE_WINDOW_MS: "25001" }],
     ["non-integer DEBOUNCE_WINDOW_MS", { DEBOUNCE_WINDOW_MS: "12.5" }],
     ["invalid WORKFLOW_ID", { WORKFLOW_ID: "dir/workflow.yml" }],
+    ["dot WORKFLOW_ID", { WORKFLOW_ID: "." }],
+    ["dot-dot WORKFLOW_ID", { WORKFLOW_ID: ".." }],
   ])("returns 500 fail-closed when %s", async (_label, envOverrides) => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const body = JSON.stringify(createThreadPayload());
@@ -400,6 +449,25 @@ describe("bridgeWorker webhook handler", () => {
     expect(response.status).toBe(500);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it.each([".", ".."])(
+    "returns 500 for WORKFLOW_ID %j without enqueueing or fetching",
+    async (workflowId) => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      const { ctx, waitUntil } = createExecutionContext();
+      const body = JSON.stringify(createThreadPayload());
+
+      const response = await bridgeWorker.fetch(
+        createSignedRequest(body),
+        createEnv({ WORKFLOW_ID: workflowId }),
+        ctx,
+      );
+
+      expect(response.status).toBe(500);
+      expect(waitUntil).not.toHaveBeenCalled();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it("returns 202, calls ctx.waitUntil, and dispatches workflow_dispatch after debounce window", async () => {
     const fetchSpy = vi

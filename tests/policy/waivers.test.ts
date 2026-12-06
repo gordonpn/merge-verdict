@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
 import type { GitHubConversationComment } from "../../src/collector/github-collector.js";
 import {
   isAuthorizedWaiverActor,
@@ -281,6 +282,231 @@ describe("parseMaintainerWaivers", () => {
     );
 
     expect(waivers.map((waiver) => waiver.targetId)).toEqual(["afterline", "before", "visible"]);
+  });
+
+  it("honors an HTML comment closer when a fence-like line sits inside the comment", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            "```",
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Example`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("honors the first closer in raw HTML even when backticks surround it", () => {
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          body: [
+            "<!--",
+            "`-->`",
+            `/merge-verdict waive reviewer after-first sha ${HEAD_SHA} --reason After first closer`,
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason After real closer`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["after-first", "visible"]);
+  });
+
+  it.each(["\n", "\r\n", "\r"])(
+    "keeps escaped-backtick comments hidden with %j endings",
+    (ending) => {
+      const body = readFileSync(
+        new URL("../fixtures/waivers/escaped-backticks.md", import.meta.url),
+        "utf8",
+      ).replaceAll("\n", ending);
+      const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+      expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+    },
+  );
+
+  it.each(["\n", "\r\n", "\r"])(
+    "does not join single-line code spans across %j endings",
+    (ending) => {
+      const body = readFileSync(
+        new URL("../fixtures/waivers/comment-line-endings.md", import.meta.url),
+        "utf8",
+      ).replaceAll("\n", ending);
+      const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+      expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+    },
+  );
+
+  it.each(["even-backslashes", "code-span-backslash-closer", "raw-inline-comment"])(
+    "honors comment precedence in %s",
+    (fixture) => {
+      const body = readFileSync(
+        new URL(`../fixtures/waivers/${fixture}.md`, import.meta.url),
+        "utf8",
+      );
+      const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+      expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+    },
+  );
+
+  it("keeps a comment hidden after unmatched and escaped backticks across mixed endings", () => {
+    const body: unknown = JSON.parse(
+      readFileSync(
+        new URL("../fixtures/waivers/mixed-comment-line-endings.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    if (typeof body !== "string") throw new Error("Expected a waiver comment fixture");
+    const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("does not pair a stray backtick inside a closed HTML comment with backticks after it", () => {
+    const guarded = parseMaintainerWaivers(
+      [
+        comment({
+          id: 110,
+          body: [
+            "<!-- ` --> `<!--`",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Guarded opener after stray comment backtick`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+    expect(guarded.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+
+    const unmatched = parseMaintainerWaivers(
+      [
+        comment({
+          id: 111,
+          body: [
+            "<!-- ` --> ` <!--",
+            `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Hidden after unmatched backtick`,
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Visible after real closer`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+    expect(unmatched.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("distinguishes code-span openers and escaped backticks before real HTML comments", () => {
+    const inlineThenComment = parseMaintainerWaivers(
+      [
+        comment({
+          id: 112,
+          body: [
+            "`<!--` <!--",
+            `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Hidden after guarded opener`,
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Visible after real closer`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+    expect(inlineThenComment.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+
+    const escapedBacktick = parseMaintainerWaivers(
+      [
+        comment({
+          id: 113,
+          body: [
+            "\\`<!--",
+            `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Hidden after escaped backtick`,
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Visible after real closer`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+    expect(escapedBacktick.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+
+    const multiBacktickSpan = parseMaintainerWaivers(
+      [
+        comment({
+          id: 115,
+          body: [
+            "`` `<!--` ``",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Guarded by double-backtick span`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+    expect(multiBacktickSpan.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+
+    const repeatedUnclosed = parseMaintainerWaivers(
+      [
+        comment({
+          id: 116,
+          body: [
+            "`a `b <!--",
+            `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Hidden after repeated unclosed backtick`,
+            "-->",
+            `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Visible after closer`,
+          ].join("\n"),
+        }),
+      ],
+      HEAD_SHA,
+    );
+    expect(repeatedUnclosed.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
+  it("scans many adjacent HTML comments linearly without quadratic blowup", () => {
+    const startMs = performance.now();
+    const waivers = parseMaintainerWaivers(
+      [
+        comment({
+          id: 114,
+          body: `${"<!---->".repeat(5000)}/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason Linear scan`,
+        }),
+      ],
+      HEAD_SHA,
+    );
+    const elapsedMs = performance.now() - startMs;
+
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it("finds a trailing comment opener only once across consecutive code spans", () => {
+    const line = `${"`x` ".repeat(24)}<!--`;
+    const body = [
+      line,
+      `/merge-verdict waive reviewer hidden sha ${HEAD_SHA} --reason Inside comment`,
+      "-->",
+      `/merge-verdict waive reviewer visible sha ${HEAD_SHA} --reason After comment`,
+    ].join("\n");
+    const indexOf = String.prototype.indexOf;
+    let openerSearches = 0;
+    const spy = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (
+      this: string,
+      search: string,
+      position?: number,
+    ): number {
+      if (this === line && search === "<!--") openerSearches += 1;
+      return indexOf.call(this, search, position);
+    });
+    try {
+      const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+      expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(openerSearches).toBe(1);
   });
 
   it("does not let an unterminated HTML marker inside a fence hide a later waiver", () => {
