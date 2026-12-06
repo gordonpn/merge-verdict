@@ -144,6 +144,7 @@ describe("automatic verdict workflow routing", () => {
     const raw = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
     const workflow = parse(raw) as {
       on?: {
+        workflow_dispatch?: unknown;
         pull_request_target?: { types?: string[] };
         pull_request_review?: { types?: string[] };
         pull_request_review_comment?: { types?: string[] };
@@ -164,6 +165,14 @@ describe("automatic verdict workflow routing", () => {
     };
 
     expect(workflow.on?.pull_request_target).toBeUndefined();
+    expect(Object.keys(workflow.on ?? {}).sort()).toEqual([
+      "check_run",
+      "issue_comment",
+      "pull_request_review",
+      "pull_request_review_comment",
+      "workflow_dispatch",
+      "workflow_run",
+    ]);
     expect(workflow.on?.pull_request_review?.types).toEqual(["submitted", "edited", "dismissed"]);
     expect(workflow.on?.pull_request_review_comment?.types).toEqual([
       "created",

@@ -2,6 +2,15 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-12-05: Omit pull_request_target from the public-repository workflow
+
+- Decision: Remove `pull_request_target` from `.github/workflows/merge-verdict.yml` and keep the pinned trigger set to `workflow_dispatch`, `pull_request_review`, `pull_request_review_comment`, `issue_comment`, `check_run`, and `workflow_run`.
+- Rationale: GitHub's default public-repository Actions execution policy blocks `pull_request_target` at startup (`startup_failure` with zero jobs) unless overridden in repository settings. Omitting `pull_request_target` restores automatic evaluation on eligible same-repository `workflow_run` and `check_run` completions while preserving trusted default-branch execution with `checks: write`.
+- Accepted trade-offs: New pushes wait for eligible same-repository `workflow_run` or `check_run` completions rather than running immediately on `synchronize`, and fork PRs, draft PRs, path-filtered or skipped CI, and `ready_for_review` or `reopened` transitions without new completions rely on collaborator `issue_comment`, `workflow_dispatch`, or the optional webhook relay.
+- Rejected alternatives: Retaining `pull_request_target` and overriding the repository policy weakens the default public-repository control; switching to unprivileged `pull_request` lacks `checks: write` and cannot publish `merge-verdict` check runs or approvals for fork PRs.
+- Evidence: Workflow contract tests assert both the absence of `pull_request_target` and the exact sorted trigger set; `actionlint` validates the updated workflow definition.
+- Origin: [Option B workflow trigger adjustment](https://github.com/gordonpn/merge-verdict/issues/74), [remove pull_request_target PR](https://github.com/gordonpn/merge-verdict/pull/295).
+
 ## 2026-12-02: Count distinct quorum members within independent fallback pools
 
 - Decision: Count each reviewer once per fallback pool, including waived stale completions, and keep pools independent. Only the members consumed to satisfy `minCompleted` add to `exemptedReviewerIds` or `appliedWaivers`, while every configured group member stays subject to Condition 3 findings and Condition 4 blocking verdicts.
