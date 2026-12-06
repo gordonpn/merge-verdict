@@ -357,6 +357,18 @@ describe("parseMaintainerWaivers", () => {
     },
   );
 
+  it("keeps a comment hidden after unmatched and escaped backticks across mixed endings", () => {
+    const body: unknown = JSON.parse(
+      readFileSync(
+        new URL("../fixtures/waivers/mixed-comment-line-endings.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    if (typeof body !== "string") throw new Error("Expected a waiver comment fixture");
+    const waivers = parseMaintainerWaivers([comment({ body })], HEAD_SHA);
+    expect(waivers.map((waiver) => waiver.targetId)).toEqual(["visible"]);
+  });
+
   it("does not pair a stray backtick inside a closed HTML comment with backticks after it", () => {
     const guarded = parseMaintainerWaivers(
       [
