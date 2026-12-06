@@ -39,8 +39,9 @@ Act as a skeptical correctness reviewer. Assume the implementation may be subtly
 - Start the review directly with the exact level-two heading `## Verdict: <verdict>`, with no leading preamble or narration, replacing `<verdict>` with exactly one of `APPROVE`, `APPROVE WITH MINOR FINDINGS`, `REQUEST CHANGES`, or `BLOCK`. Do not use a bold paragraph or list item for the verdict.
 - Ensure strict consistency between the verdict and `## Material Findings`: never emit `BLOCK` without an unretracted `BLOCKER` finding, never emit `REQUEST CHANGES` without an unretracted `HIGH` or `MEDIUM` finding, and never emit `REQUEST CHANGES` if all listed items are retracted, `LOW`, `ADVISORY`, or non-defects.
 - Follow the verdict immediately with the exact level-two heading `## Material Findings`. Under that heading, write `None.` when no defect is confirmed; otherwise choose one format for the entire section: either one bullet (`- SEVERITY: ...`) per finding or one numbered level-three subsection (`### 1. SEVERITY: ...`) per finding. Do not mix finding formats within a section; bullets beneath a numbered subsection are supporting detail, not separate findings. Prefix each finding with an explicit severity (`BLOCKER:`, `HIGH:`, `MEDIUM:`, `LOW:`, or `ADVISORY:`) followed by concrete diff evidence, failure scenario, and smallest robust fix.
-- Keep "verified OK", "no issue", "no fix required", unconfirmed missing-context hypotheses, and non-blocking test or documentation wishlists strictly out of `## Material Findings`; place unverified hypotheses or missing checks under `Unverified Assumptions` or `Missing Verification`.
-- **Unverified Assumptions**
-- **Missing Verification**
-- **ADR / Documentation Impact**
-- **Final Challenge:** What is the strongest credible reason this change could still be wrong?
+- Keep "verified OK", "no issue", "no fix required", unconfirmed missing-context hypotheses, and non-blocking test or documentation wishlists strictly out of `## Material Findings`; place unverified hypotheses or missing checks under `## Unverified Assumptions` or `## Missing Verification`.
+- After `## Material Findings`, emit each trailing section with an exact level-two Markdown heading (`##`), never a bold bullet item:
+  - `## Unverified Assumptions`
+  - `## Missing Verification`
+  - `## ADR / Documentation Impact`
+  - `## Final Challenge` (answering: What is the strongest credible reason this change could still be wrong?)
