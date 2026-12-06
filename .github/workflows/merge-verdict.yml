@@ -67,7 +67,7 @@ jobs:
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association))) &&
       ((github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment') ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
-      (inputs.pull_request_number != null ||
+      (github.event_name == 'workflow_dispatch' ||
        github.event.pull_request.number != null ||
        (github.event.issue.pull_request != null && github.event.issue.number != null) ||
        (github.event.check_run.pull_requests != null && github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null) ||
@@ -101,8 +101,21 @@ jobs:
                 (github.event_name == 'check_run' && github.event.check_run.pull_requests[0].number) ||
                 (github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].number) }}
         run: |
+          write_failure_summary() {
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "## Merge Verdict: ERROR"
+                echo ""
+                echo "- **Stage:** Pre-evaluation head resolution"
+                echo "- **Reason:** $1"
+                echo "- **Check Run:** Not published (no trusted pull request head could be resolved)"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
           if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::Expected a canonical positive pull request number."
+            message="Expected a canonical positive pull request number."
+            echo "::error::$message"
+            write_failure_summary "$message"
             exit 1
           fi
           for delay in 1 2 0; do
@@ -111,13 +124,17 @@ jobs:
             fi
             if [[ "$delay" == 0 || ! "$sha" =~ \(HTTP\ (429|5[0-9][0-9])\) ]]; then
               printf '%s\n' "$sha" >&2
-              echo "::error::Unable to resolve the PR head. Verify PR access or redispatch after GitHub recovers."
+              message="Unable to resolve the PR head. Verify PR access or redispatch after GitHub recovers."
+              echo "::error::$message"
+              write_failure_summary "$message"
               exit 1
             fi
             sleep "$delay"
           done
           if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
-            echo "::error::GitHub did not return a valid pull request head SHA."
+            message="GitHub did not return a valid pull request head SHA."
+            echo "::error::$message"
+            write_failure_summary "$message"
             exit 1
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"

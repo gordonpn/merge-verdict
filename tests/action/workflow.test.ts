@@ -1,4 +1,7 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -660,6 +663,63 @@ describe("automatic verdict workflow routing", () => {
         testCase.payload,
       );
       expect(extracted, `${testCase.description} extracted PR`).toBe(testCase.expectedPr);
+    }
+  });
+
+  it("gates workflow_dispatch without null coercion and writes step summary on invalid PR numbers", () => {
+    const raw = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
+    const workflow = parse(raw) as {
+      jobs?: {
+        "resolve-head"?: {
+          if?: string;
+          steps?: Array<{ run?: string }>;
+        };
+      };
+    };
+
+    const resolveIf = workflow.jobs?.["resolve-head"]?.if ?? "";
+    expect(resolveIf).toContain("github.event_name == 'workflow_dispatch'");
+    expect(resolveIf).not.toContain("inputs.pull_request_number != null");
+
+    const resolveScript = workflow.jobs?.["resolve-head"]?.steps?.[0]?.run;
+    expect(resolveScript).toBeDefined();
+    if (resolveScript === undefined) {
+      return;
+    }
+    expect(resolveScript).toContain('>> "$GITHUB_STEP_SUMMARY"');
+
+    const tempDir = mkdtempSync(join(tmpdir(), "merge-verdict-resolve-head-"));
+    try {
+      for (const invalidPr of ["0", "", "abc"]) {
+        const summaryPath = join(tempDir, `summary-${invalidPr || "empty"}.md`);
+        const outputPath = join(tempDir, `output-${invalidPr || "empty"}.txt`);
+        const result = spawnSync("bash", ["-euo", "pipefail", "-c", resolveScript], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: outputPath,
+            GITHUB_STEP_SUMMARY: summaryPath,
+            PR_NUMBER: invalidPr,
+          },
+        });
+
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain(
+          "::error::Expected a canonical positive pull request number.",
+        );
+        expect(readFileSync(summaryPath, "utf8")).toBe(
+          [
+            "## Merge Verdict: ERROR",
+            "",
+            "- **Stage:** Pre-evaluation head resolution",
+            "- **Reason:** Expected a canonical positive pull request number.",
+            "- **Check Run:** Not published (no trusted pull request head could be resolved)",
+            "",
+          ].join("\n"),
+        );
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });
