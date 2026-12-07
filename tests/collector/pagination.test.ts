@@ -370,6 +370,24 @@ describe("REST Link header validation and edge cases", () => {
       (nextHref: string) => `<${nextHref}>; rel="next", <${nextHref}>; rel=next`,
     ],
     [
+      "equivalent absolute and relative rel=next entries",
+      (nextHref: string) => {
+        const parsed = new URL(nextHref);
+        return `<${nextHref}>; rel="next", <${parsed.pathname}${parsed.search}>; rel=next`;
+      },
+    ],
+    [
+      "canonical repositories ID path",
+      (nextHref: string) => {
+        const parsed = new URL(nextHref);
+        const canonicalPath = parsed.pathname.replace(
+          /^\/repos\/[^/]+\/[^/]+/,
+          "/repositories/1300192",
+        );
+        return `<${parsed.origin}${canonicalPath}${parsed.search}>; rel="next"`;
+      },
+    ],
+    [
       "relative same-path URI reference",
       (nextHref: string) => {
         const parsed = new URL(nextHref);
@@ -433,10 +451,6 @@ describe("REST Link header validation and edge cases", () => {
       "empty list entry between commas",
       (nextHref: string) => `<${nextHref}>; rel="prev", , <${nextHref}>; rel="next"`,
     ],
-    [
-      "conflicting rel=next targets",
-      (nextHref: string) => `<${nextHref}>; rel="next", <${nextHref}&extra=1>; rel="next"`,
-    ],
     ["trailing comma", (nextHref: string) => `<${nextHref}>; rel="next", `],
   ])("fails closed on malformed Link header (%s)", async (_label, buildLink) => {
     const subject = fixture("reviews", 2, 2, (nextHref, page) =>
@@ -447,6 +461,19 @@ describe("REST Link header validation and edge cases", () => {
       name: "GitHubCollectorError",
       kind: "api",
       message: expect.stringContaining("Malformed pagination Link header for reviews"),
+    });
+    expect(subject.pages()).toBe(1);
+  });
+
+  it("fails closed on conflicting resolved rel=next targets", async () => {
+    const subject = fixture("reviews", 2, 2, (nextHref, page) =>
+      page === 1 ? `<${nextHref}>; rel="next", <${nextHref}&extra=1>; rel="next"` : undefined,
+    );
+
+    await expect(subject.collect()).rejects.toMatchObject({
+      name: "GitHubCollectorError",
+      kind: "api",
+      message: expect.stringContaining('Conflicting Link rel="next" targets for reviews'),
     });
     expect(subject.pages()).toBe(1);
   });
@@ -465,6 +492,14 @@ describe("REST Link header validation and edge cases", () => {
       () => '<https://api.github.com/repos/other/repo/pulls/123/reviews?page=2>; rel="next"',
     ],
     [
+      "canonical repository path with mismatched endpoint suffix",
+      () => '<https://api.github.com/repositories/1300192/issues/123/comments?page=2>; rel="next"',
+    ],
+    [
+      "canonical repository path with non-numeric repository ID",
+      () => '<https://api.github.com/repositories/owner/pulls/123/reviews?page=2>; rel="next"',
+    ],
+    [
       "embedded credentials target",
       () =>
         '<https://user:pass@api.github.com/repos/owner/repo/pulls/123/reviews?page=2>; rel="next"',
@@ -480,6 +515,25 @@ describe("REST Link header validation and edge cases", () => {
       kind: "api",
     });
     expect(subject.pages()).toBe(1);
+  });
+
+  it("fails closed when canonical repository ID changes mid-pagination", async () => {
+    const subject = fixture("reviews", 2, 3, (nextHref, page) => {
+      const parsed = new URL(nextHref);
+      const repoId = page === 1 ? "1300192" : "9999999";
+      const canonicalPath = parsed.pathname.replace(
+        /^\/(?:repos\/[^/]+\/[^/]+|repositories\/\d+)/,
+        `/repositories/${repoId}`,
+      );
+      return `<${parsed.origin}${canonicalPath}${parsed.search}>; rel="next"`;
+    });
+
+    await expect(subject.collect()).rejects.toMatchObject({
+      name: "GitHubCollectorError",
+      kind: "api",
+      message: expect.stringContaining("Untrusted pagination Link target for reviews"),
+    });
+    expect(subject.pages()).toBe(2);
   });
 
   function collectWithRestHandler(

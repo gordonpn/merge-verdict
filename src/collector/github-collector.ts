@@ -456,9 +456,12 @@ interface RestPageEndpoint<TParams, TResponseData> {
   readonly endpoint: (params: TParams) => RestRequestOptions;
 }
 
-type ParsedLinkTarget =
-  | { readonly ok: true; readonly nextHref: string | null }
+type ParsedLinkTargets =
+  | { readonly ok: true; readonly nextHrefs: readonly string[] }
   | { readonly ok: false; readonly reason: string };
+
+const REPOSITORY_PATH_PATTERN = /^(.*?)\/repos\/[^/]+\/[^/]+(\/.*)$/;
+const CANONICAL_REPOSITORY_PATH_PATTERN = /^(.*?)\/repositories\/([1-9][0-9]*)(\/.*)$/;
 
 function skipLinkWhitespace(input: string, index: number): number {
   let pos = index;
@@ -511,16 +514,16 @@ function readLinkParamValue(
   return pos === start ? null : { value: input.slice(start, pos), quoted: false, nextIndex: pos };
 }
 
-function parseNextLinkTarget(linkHeader: string | undefined): ParsedLinkTarget {
+function parseNextLinkTargets(linkHeader: string | undefined): ParsedLinkTargets {
   if (linkHeader === undefined) {
-    return { ok: true, nextHref: null };
+    return { ok: true, nextHrefs: [] };
   }
   let pos = skipLinkWhitespace(linkHeader, 0);
   if (pos >= linkHeader.length) {
-    return { ok: true, nextHref: null };
+    return { ok: true, nextHrefs: [] };
   }
 
-  let nextHref: string | null = null;
+  const nextHrefs: string[] = [];
   while (pos < linkHeader.length) {
     if (linkHeader[pos] !== "<") {
       return { ok: false, reason: "Expected '<' starting Link target" };
@@ -594,34 +597,62 @@ function parseNextLinkTarget(linkHeader: string | undefined): ParsedLinkTarget {
     }
 
     if (isNextEntry) {
-      if (nextHref !== null && nextHref !== rawHref) {
-        return { ok: false, reason: 'Conflicting Link rel="next" targets' };
-      }
-      nextHref = rawHref;
+      nextHrefs.push(rawHref);
     }
 
     if (pos >= linkHeader.length) {
-      return { ok: true, nextHref };
+      return { ok: true, nextHrefs };
     }
     pos = skipLinkWhitespace(linkHeader, pos + 1);
     if (pos >= linkHeader.length) {
       return { ok: false, reason: "Trailing comma in Link header" };
     }
   }
-  return { ok: true, nextHref };
+  return { ok: true, nextHrefs };
 }
 
-function resolveTrustedNextPageUrl(operation: string, baseUrl: URL, nextHref: string): string {
+function isTrustedPaginationPathname(
+  baseUrl: URL,
+  candidatePathname: string,
+  pinnedRepoId: string | null,
+): { readonly trusted: boolean; readonly canonicalRepoId: string | null } {
+  if (candidatePathname === baseUrl.pathname) {
+    return { trusted: true, canonicalRepoId: pinnedRepoId };
+  }
+  const baseMatch = REPOSITORY_PATH_PATTERN.exec(baseUrl.pathname);
+  const candidateMatch = CANONICAL_REPOSITORY_PATH_PATTERN.exec(candidatePathname);
+  if (baseMatch === null || candidateMatch === null) {
+    return { trusted: false, canonicalRepoId: pinnedRepoId };
+  }
+  const candidateRepoId = candidateMatch[2];
+  if (
+    candidateMatch[1] !== baseMatch[1] ||
+    candidateMatch[3] !== baseMatch[2] ||
+    candidateRepoId === undefined ||
+    (pinnedRepoId !== null && candidateRepoId !== pinnedRepoId)
+  ) {
+    return { trusted: false, canonicalRepoId: pinnedRepoId };
+  }
+  return { trusted: true, canonicalRepoId: candidateRepoId };
+}
+
+function resolveTrustedNextPageUrl(
+  operation: string,
+  baseUrl: URL,
+  nextHref: string,
+  pinnedRepoId: string | null,
+): { readonly url: string; readonly canonicalRepoId: string | null } {
   let parsed: URL;
   try {
     parsed = new URL(nextHref, baseUrl);
   } catch {
     throw new GitHubCollectorError("api", `Invalid pagination Link target for ${operation}.`);
   }
+  const pathnameCheck = isTrustedPaginationPathname(baseUrl, parsed.pathname, pinnedRepoId);
   if (
     parsed.protocol !== baseUrl.protocol ||
     parsed.origin !== baseUrl.origin ||
-    parsed.pathname !== baseUrl.pathname ||
+    !pathnameCheck.trusted ||
     parsed.username !== "" ||
     parsed.password !== ""
   ) {
@@ -630,7 +661,36 @@ function resolveTrustedNextPageUrl(operation: string, baseUrl: URL, nextHref: st
       `Untrusted pagination Link target for ${operation}: expected ${baseUrl.origin}${baseUrl.pathname}.`,
     );
   }
-  return parsed.href;
+  return { url: parsed.href, canonicalRepoId: pathnameCheck.canonicalRepoId };
+}
+
+function resolveNextPageFromLink(
+  operation: string,
+  baseUrl: URL,
+  rawLink: string | undefined,
+  pinnedRepoId: string | null,
+): { readonly url: string | null; readonly canonicalRepoId: string | null } {
+  const parsedLink = parseNextLinkTargets(rawLink);
+  if (!parsedLink.ok) {
+    throw new GitHubCollectorError(
+      "api",
+      `Malformed pagination Link header for ${operation}: ${parsedLink.reason}.`,
+    );
+  }
+  let resolvedUrl: string | null = null;
+  let nextPinnedRepoId = pinnedRepoId;
+  for (const rawHref of parsedLink.nextHrefs) {
+    const resolved = resolveTrustedNextPageUrl(operation, baseUrl, rawHref, nextPinnedRepoId);
+    if (resolvedUrl !== null && resolvedUrl !== resolved.url) {
+      throw new GitHubCollectorError(
+        "api",
+        `Conflicting Link rel="next" targets for ${operation}.`,
+      );
+    }
+    resolvedUrl = resolved.url;
+    nextPinnedRepoId = resolved.canonicalRepoId;
+  }
+  return { url: resolvedUrl, canonicalRepoId: nextPinnedRepoId };
 }
 
 async function collectRestPages<TParams, TResponseData, TItem>(options: {
@@ -645,6 +705,7 @@ async function collectRestPages<TParams, TResponseData, TItem>(options: {
   const initialRequest = endpoint.endpoint(params);
   const baseUrl = new URL(initialRequest.url);
   let nextUrl: string | null = initialRequest.url;
+  let pinnedRepoId: string | null = null;
   const items: TItem[] = [];
   let pages = 0;
 
@@ -659,35 +720,26 @@ async function collectRestPages<TParams, TResponseData, TItem>(options: {
     pages += 1;
 
     const rawLink = typeof response.headers.link === "string" ? response.headers.link : undefined;
-    const parsedLink = parseNextLinkTarget(rawLink);
-    if (!parsedLink.ok) {
-      throw new GitHubCollectorError(
-        "api",
-        `Malformed pagination Link header for ${operation}: ${parsedLink.reason}.`,
-      );
-    }
-    const trustedNextUrl =
-      parsedLink.nextHref === null
-        ? null
-        : resolveTrustedNextPageUrl(operation, baseUrl, parsedLink.nextHref);
+    const nextPage = resolveNextPageFromLink(operation, baseUrl, rawLink, pinnedRepoId);
+    pinnedRepoId = nextPage.canonicalRepoId;
 
     if (truncateAtLimit) {
       const remaining = MAX_CONNECTION_ITEMS - items.length;
       items.push(...pageItems.slice(0, remaining));
       if (
-        trustedNextUrl === null ||
+        nextPage.url === null ||
         pages >= MAX_CONNECTION_PAGES ||
         items.length >= MAX_CONNECTION_ITEMS
       ) {
         return items;
       }
-      nextUrl = trustedNextUrl;
+      nextUrl = nextPage.url;
       continue;
     }
 
     items.push(...pageItems);
-    checkPaginationBounds(operation, pages, items.length, trustedNextUrl !== null);
-    nextUrl = trustedNextUrl;
+    checkPaginationBounds(operation, pages, items.length, nextPage.url !== null);
+    nextUrl = nextPage.url;
   }
 
   return items;
