@@ -48,10 +48,10 @@ const RETRACTION_PATTERNS: readonly RegExp[] = [
   /\bno confirmed (?:defect|bug|regression)\b/i,
   /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)(?:(?:actually|there is)\s+)?no defect(?:\s+(?:here|remains|confirmed|found))?(?=[.!?;]|$)/i,
   /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression\s+(?:here|in this (?:diff|pr|change))(?=[.!?;]|$))|defect-worthy)\b/i,
-  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)))?(?=[.!?;]|$)/i,
-  /\b(?:retract|withdraw)(?:ing|ed|s)? (?:this|the)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
+  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)|was\s+introduced(?:\s+by this (?:change|diff|pr))?))?(?=[.!?;]|$)/i,
+  /\b(?:retract|withdraw)(?:ing|ed|n|s)? (?:this|the|my)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
   /\b(?:retract|withdraw)(?:ing|ed|s)? this(?=[.!?;]|$)/i,
-  /\bdowngrad(?:e|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
+  /\bdowngrad(?:e|ed|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
   /\b(?:this is|place it as an?) advisory\b[^.\n]*\bnot (?:blocker|critical|high|medium)\b/i,
   /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)confirmed ok(?=[.!?;]|$)/i,
   /\bno issue;\s*(?:documenting|no change)\b/i,
@@ -727,6 +727,25 @@ function isRetractedFinding(
       flushParagraph();
       if (activeBullet === null || bullet.indent >= activeBullet.indent) {
         activeBullet = { indent: bullet.indent, contentColumn: bullet.contentColumn };
+      }
+      const bulletFence = nextFenceState(bullet.text, null);
+      if (bulletFence) {
+        fence = {
+          ...bulletFence,
+          ownerIndent: bullet.indent,
+          contentColumn: bullet.contentColumn,
+        };
+        continue;
+      }
+      const bulletQuoted = stripBlockquotePrefix(bullet.text);
+      if (bulletQuoted !== null) {
+        const quotedTrimmed = bulletQuoted.trim();
+        inBlockquoteParagraph =
+          quotedTrimmed.length > 0 &&
+          !QUOTED_ATX_HEADING.test(bulletQuoted) &&
+          !HORIZONTAL_RULE.test(bulletQuoted) &&
+          !nextFenceState(bulletQuoted, null);
+        continue;
       }
     } else if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(contentLine)) {
       flushParagraph();
