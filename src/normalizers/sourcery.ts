@@ -193,8 +193,13 @@ export function normalizeSourceryReviewer(input: NormalizerInput): ReviewerExecu
         thread.resolvedByLogin &&
         thread.resolvedByLogin.trim().toLowerCase() === repoOwner,
     );
+    const isSourceryResolver = isSourceryAuthor(thread.resolvedByLogin ?? null);
     const isAcknowledgedInAncestry = Boolean(acknowledgedSha && matchingCommitShas.length === 1);
-    const isResolved = thread.isResolved && (isMaintainerResolver || isAcknowledgedInAncestry);
+    const isResolved =
+      thread.isResolved &&
+      (isMaintainerResolver ||
+        (isSourceryResolver && !acknowledgedSha) ||
+        isAcknowledgedInAncestry);
     const isBlocking = !isResolved && (severity === "HIGH" || severity === "MEDIUM");
     const lineRange = resolveThreadLineRange(thread);
 
