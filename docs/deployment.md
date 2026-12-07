@@ -335,7 +335,7 @@ on:
     types: [completed]
 
 concurrency:
-  group: merge-verdict-${{ inputs.pull_request_number || github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.check_run.pull_requests[0].number || github.sha }}
+  group: merge-verdict-${{ github.event.inputs.pull_request_number || github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.check_run.pull_requests[0].number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -356,7 +356,7 @@ jobs:
         uses: gordonpn/merge-verdict@v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          pull-request-number: ${{ inputs.pull_request_number }}
+          pull-request-number: ${{ github.event.inputs.pull_request_number }}
 ```
 
 ### C. Privileged Execution Path for Fork Pull Requests
