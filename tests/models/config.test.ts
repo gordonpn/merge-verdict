@@ -798,6 +798,20 @@ required_reviewer_groups:
       requiredReviewerGroups: [{ reviewers: ["a", "b"] }, { reviewers: ["b", "a", "a"] }],
     });
     expect(withInGroupDuplicate.success).toBe(false);
+    if (!withInGroupDuplicate.success) {
+      expect(withInGroupDuplicate.error.issues).toEqual([
+        {
+          code: "custom",
+          path: ["requiredReviewerGroups", 1, "reviewers", 2],
+          message: 'Duplicate reviewer "a" in reviewer group.',
+        },
+        {
+          code: "custom",
+          path: ["requiredReviewerGroups", 1, "reviewers"],
+          message: 'Duplicate unnamed reviewer group subject "a,b".',
+        },
+      ]);
+    }
 
     const tripleDuplicate = MergeVerdictConfigSchema.safeParse({
       requiredReviewerGroups: [
