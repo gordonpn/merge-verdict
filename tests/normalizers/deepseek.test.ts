@@ -2338,7 +2338,10 @@ None.`,
     ["downgrade to advisory", "Downgrading to advisory since behavior is intentional."],
     ["advisory not medium", "This is **ADVISORY** not MEDIUM."],
     ["confirmed ok", "Path guard handles both cases. Confirmed OK."],
+    ["standalone confirmed ok", "Confirmed OK."],
     ["no issue documenting", "No issue; documenting that the invariant holds."],
+    ["standalone no issue found", "No issue found."],
+    ["standalone no issue here", "No issue here."],
     ["no change required", "No change required."],
     ["dropping from findings", "Purely stylistic; dropping this from findings."],
     ["nested bullet retraction", "  - **Re-check:** __not a defect__; no change required."],
@@ -2384,6 +2387,22 @@ None.`,
       "The matcher rejects `not a defect`, `a `` b`, and ``no confirmed defect`` as well as \\`escaped\\` and `unclosed backticks.",
     ],
     ["snake_case identifier", "The flag is_not_a_defect_yet remains false on error paths."],
+    [
+      "qualified no change required with contrast",
+      "The guard is missing; no change required in the caller but the callee still crashes",
+    ],
+    [
+      "qualified confirmed ok with contrast",
+      "Confirmed OK on the happy path, but the error path throws",
+    ],
+    [
+      "qualified no issue found with contrast",
+      "No issue found on the happy path, while the error path crashes",
+    ],
+    ["no issue here with contrast", "No issue here, however the null path still throws."],
+    ["confirmed ok with semicolon contrast", "Confirmed OK; however, the error path throws."],
+    ["multiline contrast after retraction", "Confirmed OK.\nHowever, the error path throws."],
+    ["not a defect with contrast", "Not a defect in the caller, but the callee crashes."],
   ])("keeps genuine blocking findings open when prose contains %s", (_label, proseLine) => {
     const body = [
       "## Verdict: REQUEST CHANGES",
@@ -2543,6 +2562,72 @@ None.`,
       ["HIGH", true, false],
       ["HIGH", false, true],
       ["HIGH", false, true],
+    ]);
+  });
+
+  it("ignores retraction phrases in finding titles while keeping those findings blocking", () => {
+    const subsectionBody = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "### 1. HIGH: No issue here means the rate-limit guard is skipped",
+      "On the non-head path the code returns early.",
+      "### 2. HIGH: Not defect-worthy? It is.",
+      "The empty-input path crashes.",
+      "### 3. HIGH: No change required",
+    ].join("\n");
+    const bulletBody = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- **HIGH**: Not a defect-worthy concern about bounds check",
+      "  Missing null check.",
+      "- **HIGH**: Confirmed OK in title only",
+    ].join("\n");
+
+    const subsectionResult = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body: subsectionBody,
+          bodyDigest: "title-retraction-subsection",
+        },
+      ],
+    });
+    const bulletResult = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body: bulletBody,
+          bodyDigest: "title-retraction-bullet",
+        },
+      ],
+    });
+
+    expect(
+      subsectionResult.findings.map((finding) => [
+        finding.severity,
+        finding.isBlocking,
+        finding.isResolved,
+      ]),
+    ).toEqual([
+      ["HIGH", true, false],
+      ["HIGH", true, false],
+      ["HIGH", true, false],
+    ]);
+    expect(
+      bulletResult.findings.map((finding) => [
+        finding.severity,
+        finding.isBlocking,
+        finding.isResolved,
+      ]),
+    ).toEqual([
+      ["HIGH", true, false],
+      ["HIGH", true, false],
     ]);
   });
 });

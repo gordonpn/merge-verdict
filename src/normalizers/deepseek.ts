@@ -46,20 +46,21 @@ const EXACT_VERDICTS: Readonly<Record<string, RawVerdict>> = {
 };
 const RETRACTION_PATTERNS: readonly RegExp[] = [
   /\bno confirmed (?:defect|bug|regression)\b/i,
-  /\bno defect (?:here|remains|confirmed|found)\b/i,
-  /\bno defect(?=[.,;!]|$)/i,
+  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)(?:(?:actually|there is)\s+)?no defect(?:\s+(?:here|remains|confirmed|found))?(?=[.!?;]|$)/i,
   /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression(?!\s+(?:test|check|guard|suite)\b))|defect-worthy)\b/i,
-  /\bno regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)))?(?=[.,;!]|$)|\bno regression (?:here|introduced)\b/i,
+  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)))?(?=[.!?;]|$)/i,
   /\b(?:retract|withdraw)(?:ing|ed|s)? (?:this|the)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
-  /\b(?:retract|withdraw)(?:ing|ed|s)? this(?=[.,;!]|$)/i,
+  /\b(?:retract|withdraw)(?:ing|ed|s)? this(?=[.!?;]|$)/i,
   /\bdowngrad(?:e|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
   /\b(?:this is|place it as an?) advisory\b[^.\n]*\bnot (?:blocker|critical|high|medium)\b/i,
-  /\bconfirmed ok\b/i,
+  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)confirmed ok(?=[.!?;]|$)/i,
   /\bno issue;\s*(?:documenting|no change)\b/i,
-  /\bno issue (?:here|found)\b/i,
-  /\bno changes? required\b/i,
+  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:actually\s+)?no issue\s+(?:here|found)(?=[.!?;]|$)/i,
+  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:re-check:\s*)?no changes? required(?=[.!?;]|$)/i,
   /\bdropping this(?:\s+from)?\s+findings?\b/i,
 ];
+const TRAILING_CONTRAST = /\b(?:but|however|yet|although|though|while|except|unless)\b/i;
+const LEADING_CONTRAST = /^(?:[-*•]\s+)?(?:but|however|yet|although|though|except|unless)\b/i;
 
 type VerdictExtraction =
   | { readonly kind: "verdict"; readonly rawVerdict: RawVerdict }
@@ -616,6 +617,20 @@ function stripMarkdownFormatting(line: string): string {
   return line.replace(/\*\*|__|~~|\*/g, "").replace(/(^|[^\w])_+|_+([^\w]|$)/g, "$1$2");
 }
 
+function matchesStandaloneRetraction(prose: string): boolean {
+  for (const pattern of RETRACTION_PATTERNS) {
+    const match = pattern.exec(prose);
+    if (!match) {
+      continue;
+    }
+    const trailing = prose.slice(match.index + match[0].length);
+    if (!TRAILING_CONTRAST.test(trailing)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isRetractedFinding(
   entryLines: readonly string[],
   initialOwner: BulletOwner | null = null,
@@ -623,8 +638,10 @@ function isRetractedFinding(
   let fence: FenceState | null = null;
   let activeBullet: BulletOwner | null = initialOwner;
   let inBlockquoteParagraph = false;
+  let retracted = false;
 
-  for (let index = 0; index < entryLines.length; index++) {
+  // Start at index 1 so phrases in the finding title never mark an open defect as retracted.
+  for (let index = 1; index < entryLines.length; index++) {
     const line = entryLines[index] ?? "";
     if (fence && bulletFenceEnded(line, fence)) {
       fence = null;
@@ -636,17 +653,15 @@ function isRetractedFinding(
     }
 
     const indent = measureIndent(line);
-    if (index > 0) {
-      if (activeBullet !== null && indent <= activeBullet.indent) {
-        activeBullet = initialOwner !== null && indent > initialOwner.indent ? initialOwner : null;
-      }
-      const ownedByBullet = activeBullet !== null && indent > activeBullet.indent;
-      const nextFence = nextFenceState(line, null, ownedByBullet ? activeBullet : null);
-      if (nextFence) {
-        fence = nextFence;
-        inBlockquoteParagraph = false;
-        continue;
-      }
+    if (activeBullet !== null && indent <= activeBullet.indent) {
+      activeBullet = initialOwner !== null && indent > initialOwner.indent ? initialOwner : null;
+    }
+    const ownedByBullet = activeBullet !== null && indent > activeBullet.indent;
+    const nextFence = nextFenceState(line, null, ownedByBullet ? activeBullet : null);
+    if (nextFence) {
+      fence = nextFence;
+      inBlockquoteParagraph = false;
+      continue;
     }
 
     if (line.trim().length === 0 || HORIZONTAL_RULE.test(line)) {
@@ -655,9 +670,7 @@ function isRetractedFinding(
     }
 
     const bulletIndentFloor =
-      index > 0 && activeBullet !== null && indent > activeBullet.indent
-        ? activeBullet.contentColumn
-        : 0;
+      activeBullet !== null && indent > activeBullet.indent ? activeBullet.contentColumn : 0;
     const contentLine = stripColumns(line, Math.min(indent, bulletIndentFloor));
 
     const quoted = stripBlockquotePrefix(contentLine);
@@ -671,35 +684,36 @@ function isRetractedFinding(
       continue;
     }
 
-    if (index > 0) {
-      const bullet = parseBulletLine(line);
-      if (bullet) {
-        inBlockquoteParagraph = false;
-        if (activeBullet === null || bullet.indent >= activeBullet.indent) {
-          activeBullet = { indent: bullet.indent, contentColumn: bullet.contentColumn };
-        }
-      } else {
-        if (inBlockquoteParagraph) {
-          if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(contentLine)) {
-            inBlockquoteParagraph = false;
-          } else {
-            continue;
-          }
-        }
-        // Skip indented code blocks (>= 4 spaces past the owning list content column).
-        if (measureIndent(contentLine) >= 4) {
+    const bullet = parseBulletLine(line);
+    if (bullet) {
+      inBlockquoteParagraph = false;
+      if (activeBullet === null || bullet.indent >= activeBullet.indent) {
+        activeBullet = { indent: bullet.indent, contentColumn: bullet.contentColumn };
+      }
+    } else {
+      if (inBlockquoteParagraph) {
+        if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(contentLine)) {
+          inBlockquoteParagraph = false;
+        } else {
           continue;
         }
+      }
+      // Skip indented code blocks (>= 4 spaces past the owning list content column).
+      if (measureIndent(contentLine) >= 4) {
+        continue;
       }
     }
 
     const prose = stripMarkdownFormatting(stripInlineCodeSpans(contentLine));
-    if (RETRACTION_PATTERNS.some((pattern) => pattern.test(prose))) {
-      return true;
+    if (LEADING_CONTRAST.test(prose.trimStart())) {
+      retracted = false;
+    }
+    if (matchesStandaloneRetraction(prose)) {
+      retracted = true;
     }
   }
 
-  return false;
+  return retracted;
 }
 
 function parseMaterialFindings(body: string, rawVerdict: RawVerdict): NormalizedFinding[] {
