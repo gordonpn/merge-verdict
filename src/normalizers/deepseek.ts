@@ -44,6 +44,22 @@ const EXACT_VERDICTS: Readonly<Record<string, RawVerdict>> = {
   "APPROVE WITH MINOR FINDINGS": "APPROVE WITH MINOR FINDINGS",
   APPROVE: "APPROVE",
 };
+const RETRACTION_PATTERNS: readonly RegExp[] = [
+  /\bno confirmed (?:defect|bug|regression)\b/i,
+  /\bno defect (?:here|remains|confirmed|found)\b/i,
+  /\bno defect(?=[.,;!]|$)/i,
+  /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression(?!\s+(?:test|check|guard|suite)\b))|defect-worthy)\b/i,
+  /\bno regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)))?(?=[.,;!]|$)|\bno regression (?:here|introduced)\b/i,
+  /\b(?:retract|withdraw)(?:ing|ed|s)? (?:this|the)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
+  /\b(?:retract|withdraw)(?:ing|ed|s)? this(?=[.,;!]|$)/i,
+  /\bdowngrad(?:e|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
+  /\b(?:this is|place it as an?) advisory\b[^.\n]*\bnot (?:blocker|critical|high|medium)\b/i,
+  /\bconfirmed ok\b/i,
+  /\bno issue;\s*(?:documenting|no change)\b/i,
+  /\bno issue (?:here|found)\b/i,
+  /\bno changes? required\b/i,
+  /\bdropping this(?:\s+from)?\s+findings?\b/i,
+];
 
 type VerdictExtraction =
   | { readonly kind: "verdict"; readonly rawVerdict: RawVerdict }
@@ -550,6 +566,142 @@ function defaultSeverityForVerdict(rawVerdict: RawVerdict): Severity {
   return DEFAULT_SEVERITY_BY_VERDICT[rawVerdict];
 }
 
+function stripInlineCodeSpans(line: string): string {
+  let out = "";
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] === "\\" && index + 1 < line.length) {
+      out += line.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (line[index] !== "`") {
+      out += line[index];
+      index++;
+      continue;
+    }
+    let runLength = 0;
+    while (index + runLength < line.length && line[index + runLength] === "`") {
+      runLength++;
+    }
+    let search = index + runLength;
+    let closedAt = -1;
+    while (search < line.length) {
+      if (line[search] !== "`") {
+        search++;
+        continue;
+      }
+      let closeLength = 0;
+      while (search + closeLength < line.length && line[search + closeLength] === "`") {
+        closeLength++;
+      }
+      if (closeLength === runLength) {
+        closedAt = search + closeLength;
+        break;
+      }
+      search += closeLength;
+    }
+    if (closedAt !== -1) {
+      out += " ";
+      index = closedAt;
+    } else {
+      out += line.slice(index, index + runLength);
+      index += runLength;
+    }
+  }
+  return out;
+}
+
+function stripMarkdownFormatting(line: string): string {
+  return line.replace(/\*\*|__|~~|\*/g, "").replace(/(^|[^\w])_+|_+([^\w]|$)/g, "$1$2");
+}
+
+function isRetractedFinding(
+  entryLines: readonly string[],
+  initialOwner: BulletOwner | null = null,
+): boolean {
+  let fence: FenceState | null = null;
+  let activeBullet: BulletOwner | null = initialOwner;
+  let inBlockquoteParagraph = false;
+
+  for (let index = 0; index < entryLines.length; index++) {
+    const line = entryLines[index] ?? "";
+    if (fence && bulletFenceEnded(line, fence)) {
+      fence = null;
+    }
+    if (fence) {
+      fence = nextFenceState(line, fence);
+      inBlockquoteParagraph = false;
+      continue;
+    }
+
+    const indent = measureIndent(line);
+    if (index > 0) {
+      if (activeBullet !== null && indent <= activeBullet.indent) {
+        activeBullet = initialOwner !== null && indent > initialOwner.indent ? initialOwner : null;
+      }
+      const ownedByBullet = activeBullet !== null && indent > activeBullet.indent;
+      const nextFence = nextFenceState(line, null, ownedByBullet ? activeBullet : null);
+      if (nextFence) {
+        fence = nextFence;
+        inBlockquoteParagraph = false;
+        continue;
+      }
+    }
+
+    if (line.trim().length === 0 || HORIZONTAL_RULE.test(line)) {
+      inBlockquoteParagraph = false;
+      continue;
+    }
+
+    const bulletIndentFloor =
+      index > 0 && activeBullet !== null && indent > activeBullet.indent
+        ? activeBullet.contentColumn
+        : 0;
+    const contentLine = stripColumns(line, Math.min(indent, bulletIndentFloor));
+
+    const quoted = stripBlockquotePrefix(contentLine);
+    if (quoted !== null) {
+      const quotedTrimmed = quoted.trim();
+      inBlockquoteParagraph =
+        quotedTrimmed.length > 0 &&
+        !QUOTED_ATX_HEADING.test(quoted) &&
+        !HORIZONTAL_RULE.test(quoted) &&
+        !nextFenceState(quoted, null);
+      continue;
+    }
+
+    if (index > 0) {
+      const bullet = parseBulletLine(line);
+      if (bullet) {
+        inBlockquoteParagraph = false;
+        if (activeBullet === null || bullet.indent >= activeBullet.indent) {
+          activeBullet = { indent: bullet.indent, contentColumn: bullet.contentColumn };
+        }
+      } else {
+        if (inBlockquoteParagraph) {
+          if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(contentLine)) {
+            inBlockquoteParagraph = false;
+          } else {
+            continue;
+          }
+        }
+        // Skip indented code blocks (>= 4 spaces past the owning list content column).
+        if (measureIndent(contentLine) >= 4) {
+          continue;
+        }
+      }
+    }
+
+    const prose = stripMarkdownFormatting(stripInlineCodeSpans(contentLine));
+    if (RETRACTION_PATTERNS.some((pattern) => pattern.test(prose))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function parseMaterialFindings(body: string, rawVerdict: RawVerdict): NormalizedFinding[] {
   const sectionText = extractMaterialFindingsSection(body);
   if (!sectionText) {
@@ -561,13 +713,18 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
   }
 
   const lines = sectionText.split("\n");
-  const entries: [string, ...string[]][] = [];
+  const entries: Array<{
+    readonly owner: BulletOwner | null;
+    readonly lines: [string, ...string[]];
+    readonly rawLines: [string, ...string[]];
+  }> = [];
   let activeEntry:
     | {
         kind: "subsection" | "bullet";
         indent: number;
         contentColumn: number;
         lines: [string, ...string[]];
+        rawLines: [string, ...string[]];
       }
     | undefined;
   let fence: FenceState | null = null;
@@ -580,23 +737,36 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
       fence = nextFenceState(line, fence);
       if (activeEntry) {
         activeEntry.lines.push(line);
+        activeEntry.rawLines.push(line);
       }
       continue;
     }
     if (trimmed.length === 0) {
+      if (activeEntry) {
+        activeEntry.rawLines.push(line);
+      }
       continue;
     }
 
     const heading = trimmed.match(NUMBERED_FINDING_HEADING)?.[1]?.trim();
     if (heading) {
       const entryLines: [string, ...string[]] = [heading];
-      entries.push(entryLines);
-      activeEntry = { kind: "subsection", indent: 0, contentColumn: 0, lines: entryLines };
+      const rawLines: [string, ...string[]] = [heading];
+      entries.push({ owner: null, lines: entryLines, rawLines });
+      activeEntry = {
+        kind: "subsection",
+        indent: 0,
+        contentColumn: 0,
+        lines: entryLines,
+        rawLines,
+      };
       continue;
     }
     if (HORIZONTAL_RULE.test(line)) {
       if (activeEntry?.kind === "bullet") {
         activeEntry = undefined;
+      } else if (activeEntry) {
+        activeEntry.rawLines.push(line);
       }
       continue;
     }
@@ -610,25 +780,34 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
       fence = nextFence;
       if (activeEntry) {
         activeEntry.lines.push(line);
+        activeEntry.rawLines.push(line);
       }
       continue;
     }
     if (activeEntry?.kind === "subsection") {
       activeEntry.lines.push(line);
+      activeEntry.rawLines.push(line);
       continue;
     }
     const bullet = parseBulletLine(line);
     if (bullet) {
       if (activeEntry?.kind === "bullet" && bullet.indent > activeEntry.indent) {
         activeEntry.lines.push(line);
+        activeEntry.rawLines.push(line);
       } else {
         const entryLines: [string, ...string[]] = [bullet.text];
-        entries.push(entryLines);
+        const rawLines: [string, ...string[]] = [bullet.text];
+        entries.push({
+          owner: { indent: bullet.indent, contentColumn: bullet.contentColumn },
+          lines: entryLines,
+          rawLines,
+        });
         activeEntry = {
           kind: "bullet",
           indent: bullet.indent,
           contentColumn: bullet.contentColumn,
           lines: entryLines,
+          rawLines,
         };
       }
       continue;
@@ -636,6 +815,7 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
     if (activeEntry?.kind === "bullet") {
       if (indent > activeEntry.indent) {
         activeEntry.lines.push(line);
+        activeEntry.rawLines.push(line);
       } else {
         activeEntry = undefined;
       }
@@ -647,7 +827,7 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
   let index = 1;
 
   for (const rawEntry of entries) {
-    const [heading, ...bodyLines] = rawEntry;
+    const [heading, ...bodyLines] = rawEntry.lines;
     const entry: [string, ...string[]] = [heading, ...trimBlankLines(bodyLines)];
     const findingText = entry[0];
     if (findingText.toLowerCase() === "none." || findingText.toLowerCase() === "none") {
@@ -655,8 +835,11 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
     }
 
     const severity = extractExplicitSeverity(findingText) ?? defaultSeverity;
+    const retracted = isRetractedFinding(rawEntry.rawLines, rawEntry.owner);
     const isBlocking =
-      isBlockingVerdict && (severity === "BLOCKER" || severity === "HIGH" || severity === "MEDIUM");
+      !retracted &&
+      isBlockingVerdict &&
+      (severity === "BLOCKER" || severity === "HIGH" || severity === "MEDIUM");
 
     findings.push({
       id: `deepseek_finding_${index++}`,
@@ -665,8 +848,8 @@ function parseMaterialFindings(body: string, rawVerdict: RawVerdict): Normalized
       description: entry.join("\n"),
       severity,
       isBlocking,
-      // Keep findings open under blocking verdicts so policy thresholds and check reports can still inspect LOW/ADVISORY items.
-      isResolved: !isBlockingVerdict,
+      // Keep unretracted findings open under blocking verdicts so policy thresholds and check reports can still inspect LOW/ADVISORY items.
+      isResolved: !isBlockingVerdict || retracted,
     });
   }
 
