@@ -1282,4 +1282,42 @@ Non-compliant requirements:
       isBlocking: true,
     });
   });
+
+  it("fails closed when a line-ranged state finding matches only a thread with null line metadata", () => {
+    const body = "**Summary injection**\n\nStatic contract check.";
+    const commentBody = stateCommentWithFindings([
+      {
+        finding_id: "599630529f38",
+        body,
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 106,
+        line_end: 122,
+        state: "ACTIVE",
+      },
+    ]);
+
+    const result = normalizePrAgentReviewer({
+      headSha,
+      repository: "fixture-owner/merge-verdict",
+      conversationComments: [comment(commentBody)],
+      checkRuns: [check()],
+      reviewThreads: [
+        inlineThread(`${body}\n\n<!-- pr-agent-dedup: 239e03b21cde -->`, {
+          id: "PRRT_null_lines",
+          startLine: null,
+          line: null,
+          originalStartLine: null,
+          originalLine: null,
+        }),
+      ],
+    });
+
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings[0]).toMatchObject({
+      id: "pr-agent-599630529f38",
+      isResolved: false,
+      isBlocking: true,
+    });
+    expect(result.findings[0]?.threadId).toBeUndefined();
+  });
 });

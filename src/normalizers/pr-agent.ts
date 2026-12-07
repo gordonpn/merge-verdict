@@ -307,7 +307,8 @@ function stripTrailingInlineMarkers(body: string): string {
     }
     const comment = current.slice(markerStart);
     if (
-      comment.indexOf("-->") !== comment.length - 3 ||
+      !comment.endsWith("-->") ||
+      comment.slice(0, -3).includes("-->") ||
       (!comment.startsWith(INLINE_DEDUP_MARKER) && !comment.startsWith(INLINE_LOCATION_MARKER))
     ) {
       break;
@@ -394,11 +395,10 @@ function findReconciledThread(
     if (finding.path && candidate.thread.path !== finding.path) {
       return false;
     }
-    if (
-      findingRange !== undefined &&
-      candidate.startLine !== undefined &&
-      candidate.endLine !== undefined
-    ) {
+    if (findingRange !== undefined) {
+      if (candidate.startLine === undefined || candidate.endLine === undefined) {
+        return false;
+      }
       return candidate.startLine <= findingRange.end && candidate.endLine >= findingRange.start;
     }
     return true;
