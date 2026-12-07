@@ -314,6 +314,12 @@ Ensure GitHub Actions has the necessary permissions in repository settings (`Set
 name: merge-verdict
 
 on:
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: "Pull request number to evaluate"
+        required: true
+        type: string
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
@@ -329,7 +335,7 @@ on:
     types: [completed]
 
 concurrency:
-  group: merge-verdict-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.check_run.pull_requests[0].number || github.sha }}
+  group: merge-verdict-${{ github.event.inputs.pull_request_number || github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.check_run.pull_requests[0].number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -350,13 +356,15 @@ jobs:
         uses: gordonpn/merge-verdict@v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          pull-request-number: ${{ github.event.inputs.pull_request_number }}
 ```
 
 ### C. Privileged Execution Path for Fork Pull Requests
 
-For fork contributions and Dependabot PRs under default GitHub security settings, `pull_request` workflows execute with a read-only token and cannot write check runs or submit PR reviews. To support external contributors safely:
+For fork contributions and Dependabot PRs under default GitHub security settings, `pull_request` workflows execute with a read-only token and cannot write check runs or submit PR reviews. Note that GitHub's default public-repository Actions execution policy blocks `pull_request_target` at startup (`startup_failure` with zero jobs) unless explicitly overridden in repository Actions settings.
 
-- Follow the base-only `pull_request_target` pattern documented in `docs/security.md`.
+- Public repositories keeping the default Actions policy should omit `pull_request_target` and refresh fork PRs via collaborator `issue_comment` or `workflow_dispatch` (the optional webhook relay dispatches only for `pull_request_review_thread` resolved or unresolved events, not `pull_request` lifecycle events or fork pushes).
+- Repositories that explicitly override the Actions execution policy to permit `pull_request_target` must follow the base-only `pull_request_target` pattern documented in `docs/security.md`.
 - Never check out or execute code from the untrusted fork PR branch inside a privileged runner.
 - The verifier executes purely against collected API payloads while checking out only the trusted base branch.
 
