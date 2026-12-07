@@ -47,7 +47,7 @@ const EXACT_VERDICTS: Readonly<Record<string, RawVerdict>> = {
 const RETRACTION_PATTERNS: readonly RegExp[] = [
   /\bno confirmed (?:defect|bug|regression)\b/i,
   /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)(?:(?:actually|there is)\s+)?no defect(?:\s+(?:here|remains|confirmed|found))?(?=[.!?;]|$)/i,
-  /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression(?!\s+(?:test|check|guard|suite)\b))|defect-worthy)\b/i,
+  /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression\s+(?:here|in this (?:diff|pr|change))(?=[.!?;]|$))|defect-worthy)\b/i,
   /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)))?(?=[.!?;]|$)/i,
   /\b(?:retract|withdraw)(?:ing|ed|s)? (?:this|the)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
   /\b(?:retract|withdraw)(?:ing|ed|s)? this(?=[.!?;]|$)/i,
@@ -59,6 +59,8 @@ const RETRACTION_PATTERNS: readonly RegExp[] = [
   /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:re-check:\s*)?no changes? required(?=[.!?;]|$)/i,
   /\bdropping this(?:\s+from)?\s+findings?\b/i,
 ];
+const NEGATED_PREFIX =
+  /\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|cannot|can't|won't|should not|shouldn't)\s+$/i;
 const TRAILING_CONTRAST = /\b(?:but|however|yet|although|though|while|except|unless)\b/i;
 const LEADING_CONTRAST = /^(?:[-*•]\s+)?(?:but|however|yet|although|though|except|unless)\b/i;
 
@@ -623,8 +625,9 @@ function matchesStandaloneRetraction(prose: string): boolean {
     if (!match) {
       continue;
     }
+    const prefix = prose.slice(0, match.index);
     const trailing = prose.slice(match.index + match[0].length);
-    if (!TRAILING_CONTRAST.test(trailing)) {
+    if (!NEGATED_PREFIX.test(prefix) && !TRAILING_CONTRAST.test(trailing)) {
       return true;
     }
   }
@@ -639,6 +642,24 @@ function isRetractedFinding(
   let activeBullet: BulletOwner | null = initialOwner;
   let inBlockquoteParagraph = false;
   let retracted = false;
+  let paragraphLines: string[] = [];
+
+  const flushParagraph = (): void => {
+    if (paragraphLines.length === 0) {
+      return;
+    }
+    const stripped = stripInlineCodeSpans(paragraphLines.join("\n"));
+    for (const line of stripped.split("\n")) {
+      const prose = stripMarkdownFormatting(line);
+      if (LEADING_CONTRAST.test(prose.trimStart())) {
+        retracted = false;
+      }
+      if (matchesStandaloneRetraction(prose)) {
+        retracted = true;
+      }
+    }
+    paragraphLines = [];
+  };
 
   // Start at index 1 so phrases in the finding title never mark an open defect as retracted.
   for (let index = 1; index < entryLines.length; index++) {
@@ -659,12 +680,14 @@ function isRetractedFinding(
     const ownedByBullet = activeBullet !== null && indent > activeBullet.indent;
     const nextFence = nextFenceState(line, null, ownedByBullet ? activeBullet : null);
     if (nextFence) {
+      flushParagraph();
       fence = nextFence;
       inBlockquoteParagraph = false;
       continue;
     }
 
     if (line.trim().length === 0 || HORIZONTAL_RULE.test(line)) {
+      flushParagraph();
       inBlockquoteParagraph = false;
       continue;
     }
@@ -675,6 +698,7 @@ function isRetractedFinding(
 
     const quoted = stripBlockquotePrefix(contentLine);
     if (quoted !== null) {
+      flushParagraph();
       const quotedTrimmed = quoted.trim();
       inBlockquoteParagraph =
         quotedTrimmed.length > 0 &&
@@ -684,35 +708,34 @@ function isRetractedFinding(
       continue;
     }
 
-    const bullet = parseBulletLine(line);
-    if (bullet) {
-      inBlockquoteParagraph = false;
-      if (activeBullet === null || bullet.indent >= activeBullet.indent) {
-        activeBullet = { indent: bullet.indent, contentColumn: bullet.contentColumn };
-      }
-    } else {
-      if (inBlockquoteParagraph) {
-        if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(contentLine)) {
-          inBlockquoteParagraph = false;
-        } else {
-          continue;
-        }
-      }
-      // Skip indented code blocks (>= 4 spaces past the owning list content column).
-      if (measureIndent(contentLine) >= 4) {
+    const bullet = measureIndent(contentLine) < 4 ? parseBulletLine(line) : null;
+    if (inBlockquoteParagraph) {
+      if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(contentLine) || bullet !== null) {
+        inBlockquoteParagraph = false;
+      } else {
         continue;
       }
     }
 
-    const prose = stripMarkdownFormatting(stripInlineCodeSpans(contentLine));
-    if (LEADING_CONTRAST.test(prose.trimStart())) {
-      retracted = false;
+    // Check indented code blocks relative to the active owner before accepting nested bullets.
+    if (measureIndent(contentLine) >= 4) {
+      flushParagraph();
+      continue;
     }
-    if (matchesStandaloneRetraction(prose)) {
-      retracted = true;
+
+    if (bullet) {
+      flushParagraph();
+      if (activeBullet === null || bullet.indent >= activeBullet.indent) {
+        activeBullet = { indent: bullet.indent, contentColumn: bullet.contentColumn };
+      }
+    } else if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(contentLine)) {
+      flushParagraph();
     }
+
+    paragraphLines.push(contentLine);
   }
 
+  flushParagraph();
   return retracted;
 }
 

@@ -2403,6 +2403,11 @@ None.`,
     ["confirmed ok with semicolon contrast", "Confirmed OK; however, the error path throws."],
     ["multiline contrast after retraction", "Confirmed OK.\nHowever, the error path throws."],
     ["not a defect with contrast", "Not a defect in the caller, but the callee crashes."],
+    [
+      "not a regression contrasting new bug",
+      "This is not a regression; the new endpoint has never checked authorization and exposes private records.",
+    ],
+    ["negated withdraw instruction", "Do not withdraw this finding until the race is covered."],
   ])("keeps genuine blocking findings open when prose contains %s", (_label, proseLine) => {
     const body = [
       "## Verdict: REQUEST CHANGES",
@@ -2489,6 +2494,25 @@ None.`,
         "    not a defect",
         "---",
         "Boundary guard is missing.",
+      ],
+    ],
+    [
+      "indented list-like code block in subsection",
+      [
+        "### 1. HIGH: Indented list-like code block",
+        "Example output:",
+        "",
+        "    - not a defect",
+        "Authorization is still missing.",
+      ],
+    ],
+    [
+      "multiline inline code span",
+      [
+        "### 1. HIGH: Multiline inline code span",
+        "The payload starts with `example",
+        "not a defect",
+        "` and triggers an unhandled exception.",
       ],
     ],
   ])("ignores retraction phrases inside %s", (_label, findingLines) => {
