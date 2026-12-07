@@ -33,7 +33,7 @@ However, **GitHub Actions does not support `pull_request_review_thread` as an `o
 
 Merge Verdict addresses this platform constraint using a tiered strategy:
 
-1. **Standard In-Band Triggers (Default)**: In typical workflows, resolving a review thread is accompanied by a code commit (which fires downstream `workflow_run` and `check_run` completions) or an explanatory comment (which fires `pull_request_review_comment: created`). These native triggers execute Merge Verdict without additional infrastructure.
+1. **Standard In-Band Triggers (Default)**: In typical workflows, resolving a review thread is accompanied by a code commit (which refreshes Merge Verdict when it produces an eligible `workflow_run` or `check_run` completion) or an explanatory collaborator comment (which fires `pull_request_review_comment: created` on same-repository PRs). When no eligible completion arrives (such as on fork PRs or path-filtered CI), refresh via collaborator `issue_comment` or manual `workflow_dispatch`.
 2. **Optional Edge Webhook Bridge (High-Fidelity Mode)**: For repositories requiring instant re-evaluation upon zero-comment thread resolution:
    - A lightweight, stateless serverless worker (such as a Cloudflare Worker) is registered as a GitHub App webhook endpoint.
    - The worker verifies the GitHub webhook signature (`X-Hub-Signature-256`).
