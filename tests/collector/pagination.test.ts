@@ -349,3 +349,247 @@ describe.each(restOperations)("REST Link parameter variants: %s", (operation) =>
     expect(subject.pages()).toBe(10);
   });
 });
+
+describe("REST Link header validation and edge cases", () => {
+  it.each([
+    [
+      "comma-separated entries with prev before next",
+      (nextHref: string) =>
+        `<https://api.github.com/repos/owner/repo/pulls/123/reviews?page=1>; rel="prev", <${nextHref}>; rel="next"`,
+    ],
+    [
+      "quoted parameter containing comma and escaped quotes before rel=next",
+      (nextHref: string) => `<${nextHref}>; title="a, b \\"c\\""; rel=next`,
+    ],
+    [
+      "valueless extension parameter before rel=next",
+      (nextHref: string) => `<${nextHref}>; crossorigin; rel="next"`,
+    ],
+    [
+      "identical duplicate rel=next entries",
+      (nextHref: string) => `<${nextHref}>; rel="next", <${nextHref}>; rel=next`,
+    ],
+    [
+      "relative same-path URI reference",
+      (nextHref: string) => {
+        const parsed = new URL(nextHref);
+        return `<${parsed.pathname}${parsed.search}>; rel=next`;
+      },
+    ],
+  ])("follows valid next page for %s", async (_label, buildLink) => {
+    const subject = fixture("reviews", 2, 2, (nextHref, page) =>
+      page < 2 ? buildLink(nextHref) : undefined,
+    );
+
+    const result = await subject.collect();
+
+    expect(restResultIdentifiers(result, "reviews")).toEqual(expectedRestIdentifiers("reviews", 4));
+    expect(subject.pages()).toBe(2);
+  });
+
+  it.each([
+    ["whitespace-only Link header", () => "   \t  "],
+    [
+      "second rel parameter per RFC 8288 Section 3.3",
+      (nextHref: string) => `<${nextHref}>; rel="prev"; rel="next"`,
+    ],
+    ["valueless first rel parameter", (nextHref: string) => `<${nextHref}>; rel; rel="next"`],
+    [
+      "unquoted rel=next inside query string with rel=prev",
+      (nextHref: string) => `<${nextHref}&rel=next>; rel="prev"`,
+    ],
+  ])("does not follow next page for %s", async (_label, buildLink) => {
+    const subject = fixture("reviews", 2, 1, (nextHref, page) =>
+      page === 1 ? buildLink(nextHref) : undefined,
+    );
+
+    const result = await subject.collect();
+
+    expect(restResultIdentifiers(result, "reviews")).toEqual(expectedRestIdentifiers("reviews", 2));
+    expect(subject.pages()).toBe(1);
+  });
+
+  it.each([
+    ["missing angle bracket", () => 'https://api.github.com/reviews?page=2; rel="next"'],
+    ["unterminated angle bracket", () => '<https://api.github.com/reviews?page=2; rel="next"'],
+    ["empty target URI", () => '<>; rel="next"'],
+    ["whitespace in target URI", () => '<https://api.github.com/reviews?page=2 next>; rel="next"'],
+    ["missing semicolon separator", (nextHref: string) => `<${nextHref}> rel="next"`],
+    ["invalid quote in parameter name", (nextHref: string) => `<${nextHref}>; r"el="next"`],
+    ["empty parameter name", (nextHref: string) => `<${nextHref}>; =next`],
+    ["unterminated quoted parameter", (nextHref: string) => `<${nextHref}>; rel="next`],
+    [
+      "trailing backslash escape in quoted parameter",
+      (nextHref: string) => `<${nextHref}>; title="abc\\`,
+    ],
+    ["quote in unquoted parameter", (nextHref: string) => `<${nextHref}>; rel=ne"xt`],
+    ["empty parameter value", (nextHref: string) => `<${nextHref}>; rel=`],
+    [
+      "conflicting rel=next targets",
+      (nextHref: string) => `<${nextHref}>; rel="next", <${nextHref}&extra=1>; rel="next"`,
+    ],
+    ["trailing comma", (nextHref: string) => `<${nextHref}>; rel="next", `],
+  ])("fails closed on malformed Link header (%s)", async (_label, buildLink) => {
+    const subject = fixture("reviews", 2, 2, (nextHref, page) =>
+      page === 1 ? buildLink(nextHref) : undefined,
+    );
+
+    await expect(subject.collect()).rejects.toMatchObject({
+      name: "GitHubCollectorError",
+      kind: "api",
+      message: expect.stringContaining("Malformed pagination Link header for reviews"),
+    });
+    expect(subject.pages()).toBe(1);
+  });
+
+  it.each([
+    [
+      "cross-origin target",
+      () => '<https://evil.example/repos/owner/repo/pulls/123/reviews?page=2>; rel="next"',
+    ],
+    [
+      "protocol downgrade target",
+      () => '<http://api.github.com/repos/owner/repo/pulls/123/reviews?page=2>; rel="next"',
+    ],
+    [
+      "mismatched path target",
+      () => '<https://api.github.com/repos/other/repo/pulls/123/reviews?page=2>; rel="next"',
+    ],
+    [
+      "embedded credentials target",
+      () =>
+        '<https://user:pass@api.github.com/repos/owner/repo/pulls/123/reviews?page=2>; rel="next"',
+    ],
+    ["invalid URL syntax", () => '<http://[::1>; rel="next"'],
+  ])("fails closed on untrusted next Link target (%s)", async (_label, buildLink) => {
+    const subject = fixture("reviews", 2, 2, (_nextHref, page) =>
+      page === 1 ? buildLink() : undefined,
+    );
+
+    await expect(subject.collect()).rejects.toMatchObject({
+      name: "GitHubCollectorError",
+      kind: "api",
+    });
+    expect(subject.pages()).toBe(1);
+  });
+
+  function collectWithRestHandler(
+    handler: (
+      url: URL,
+      makeResponse: (data: unknown, url: string, headers?: Record<string, string>) => Response,
+    ) => Response | undefined,
+  ) {
+    const makeResponse = (
+      data: unknown,
+      url: string,
+      headers: Record<string, string> = {},
+    ): Response => {
+      const result = new Response(JSON.stringify(data), {
+        headers: { "content-type": "application/json", ...headers },
+      });
+      Object.defineProperty(result, "url", { value: url });
+      return result;
+    };
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === "/graphql") {
+        return makeResponse(
+          {
+            data: {
+              repository: {
+                pullRequest: {
+                  files: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                  reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                },
+              },
+            },
+          },
+          url.href,
+        );
+      }
+      if (url.pathname.endsWith("/pulls/123")) {
+        return makeResponse(
+          {
+            head: { sha: "head", ref: "feature", repo: { full_name: "octocat/hello-world" } },
+            base: { sha: "base", ref: "main", repo: { full_name: "octocat/hello-world" } },
+          },
+          url.href,
+        );
+      }
+      if (decodeURIComponent(url.pathname).includes("/contents/")) {
+        return makeResponse(
+          {
+            type: "file",
+            encoding: "base64",
+            content: Buffer.from("verification: true").toString("base64"),
+          },
+          url.href,
+        );
+      }
+      const override = handler(url, makeResponse);
+      if (override !== undefined) {
+        return override;
+      }
+      return makeResponse(
+        url.pathname.endsWith("/check-runs") ? { total_count: 0, check_runs: [] } : [],
+        url.href,
+      );
+    });
+    const collector = new GitHubCollector(
+      new Octokit({ request: { fetch: fetcher } }),
+      graphql.defaults({ request: { fetch: fetcher } }),
+    );
+    return collector.collectPullRequest({
+      owner: "owner",
+      repo: "repo",
+      pullRequestNumber: 123,
+    });
+  }
+
+  it("collects bounded ancestry commits across unquoted rel=next without failing at cap", async () => {
+    let commitPages = 0;
+    const result = await collectWithRestHandler((url, makeResponse) => {
+      if (!url.pathname.endsWith("/commits")) {
+        return undefined;
+      }
+      commitPages += 1;
+      const page = Number(url.searchParams.get("page") ?? "1");
+      const next = new URL(url);
+      next.searchParams.set("page", String(page + 1));
+      const commits = Array.from({ length: 100 }, (_, index) => ({
+        sha: `commit-${page}-${index}`,
+      }));
+      return makeResponse(commits, url.href, { link: `<${next.href}>; rel=next` });
+    });
+
+    expect(commitPages).toBe(10);
+    expect(result.ancestorCommitShas).toHaveLength(1000);
+    expect(result.ancestorCommitShas).toContain("commit-10-99");
+  });
+
+  it("fails closed when a REST array endpoint returns a non-array payload", async () => {
+    await expect(
+      collectWithRestHandler((url, makeResponse) =>
+        url.pathname.endsWith("/reviews") ? makeResponse({ items: [] }, url.href) : undefined,
+      ),
+    ).rejects.toMatchObject({
+      name: "GitHubCollectorError",
+      kind: "api",
+      message: expect.stringContaining("non-array payload for reviews"),
+    });
+  });
+
+  it("fails closed when check_runs endpoint omits check_runs array", async () => {
+    await expect(
+      collectWithRestHandler((url, makeResponse) =>
+        url.pathname.endsWith("/check-runs")
+          ? makeResponse({ total_count: 1 }, url.href)
+          : undefined,
+      ),
+    ).rejects.toMatchObject({
+      name: "GitHubCollectorError",
+      kind: "api",
+      message: expect.stringContaining("invalid check_runs payload for check_runs"),
+    });
+  });
+});

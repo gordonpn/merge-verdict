@@ -449,20 +449,250 @@ function checkPaginationBounds(
   }
 }
 
-/** Octokit normalizes paginated REST payloads, including check_runs, into arrays. */
-function boundedRestPages(operation: string) {
+type RestRequestOptions = ReturnType<Octokit["request"]["endpoint"]>;
+
+interface RestPageEndpoint<TParams, TResponseData> {
+  (params: TParams): Promise<{ readonly data: TResponseData }>;
+  readonly endpoint: (params: TParams) => RestRequestOptions;
+}
+
+type ParsedLinkTarget =
+  | { readonly ok: true; readonly nextHref: string | null }
+  | { readonly ok: false; readonly reason: string };
+
+function skipLinkWhitespace(input: string, index: number): number {
+  let pos = index;
+  while (pos < input.length && (input[pos] === " " || input[pos] === "\t")) {
+    pos += 1;
+  }
+  return pos;
+}
+
+function readLinkParamValue(
+  input: string,
+  index: number,
+): { readonly value: string; readonly quoted: boolean; readonly nextIndex: number } | null {
+  let pos = skipLinkWhitespace(input, index);
+  if (input[pos] === '"') {
+    pos += 1;
+    let value = "";
+    while (pos < input.length) {
+      const ch = input[pos];
+      if (ch === '"') {
+        return { value, quoted: true, nextIndex: pos + 1 };
+      }
+      if (ch === "\\") {
+        pos += 1;
+        const escaped = input[pos];
+        if (escaped === undefined) {
+          return null;
+        }
+        value += escaped;
+        pos += 1;
+        continue;
+      }
+      value += ch;
+      pos += 1;
+    }
+    return null;
+  }
+
+  const start = pos;
+  while (pos < input.length) {
+    const ch = input[pos];
+    if (ch === ";" || ch === "," || ch === " " || ch === "\t") {
+      break;
+    }
+    if (ch === '"') {
+      return null;
+    }
+    pos += 1;
+  }
+  return pos === start ? null : { value: input.slice(start, pos), quoted: false, nextIndex: pos };
+}
+
+function parseNextLinkTarget(linkHeader: string | undefined): ParsedLinkTarget {
+  if (linkHeader === undefined) {
+    return { ok: true, nextHref: null };
+  }
+  let pos = skipLinkWhitespace(linkHeader, 0);
+  if (pos >= linkHeader.length) {
+    return { ok: true, nextHref: null };
+  }
+
+  let nextHref: string | null = null;
+  while (pos < linkHeader.length) {
+    if (linkHeader[pos] !== "<") {
+      return { ok: false, reason: "Expected '<' starting Link target" };
+    }
+    const uriEnd = linkHeader.indexOf(">", pos + 1);
+    if (uriEnd === -1) {
+      return { ok: false, reason: "Unterminated Link target" };
+    }
+    const rawHref = linkHeader.slice(pos + 1, uriEnd);
+    if (
+      rawHref.length === 0 ||
+      rawHref.includes("<") ||
+      /\s/.test(rawHref) ||
+      [...rawHref].some((ch) => ch.charCodeAt(0) <= 31 || ch.charCodeAt(0) === 127)
+    ) {
+      return { ok: false, reason: "Invalid Link target URI" };
+    }
+
+    pos = skipLinkWhitespace(linkHeader, uriEnd + 1);
+    let sawRel = false;
+    let isNextEntry = false;
+
+    while (pos < linkHeader.length && linkHeader[pos] !== ",") {
+      if (linkHeader[pos] !== ";") {
+        return { ok: false, reason: "Expected ';' before Link parameter" };
+      }
+      pos = skipLinkWhitespace(linkHeader, pos + 1);
+      const nameStart = pos;
+      while (pos < linkHeader.length) {
+        const ch = linkHeader[pos];
+        if (ch === "=" || ch === ";" || ch === "," || ch === " " || ch === "\t") {
+          break;
+        }
+        if (ch === '"') {
+          return { ok: false, reason: "Invalid Link parameter name" };
+        }
+        pos += 1;
+      }
+      const paramName = linkHeader.slice(nameStart, pos).toLowerCase();
+      if (paramName.length === 0) {
+        return { ok: false, reason: "Empty Link parameter name" };
+      }
+      pos = skipLinkWhitespace(linkHeader, pos);
+      if (linkHeader[pos] === "=") {
+        const parsed = readLinkParamValue(linkHeader, pos + 1);
+        if (parsed === null) {
+          return { ok: false, reason: "Invalid Link parameter value" };
+        }
+        pos = skipLinkWhitespace(linkHeader, parsed.nextIndex);
+        // RFC 8288 Section 3.3 honors only the first rel parameter per link-value.
+        if (paramName === "rel" && !sawRel) {
+          sawRel = true;
+          const tokens = parsed.quoted
+            ? parsed.value
+                .trim()
+                .split(/\s+/)
+                .filter((token) => token.length > 0)
+            : [parsed.value];
+          if (tokens.some((token) => token.toLowerCase() === "next")) {
+            isNextEntry = true;
+          }
+        }
+      } else if (paramName === "rel" && !sawRel) {
+        sawRel = true;
+      }
+    }
+
+    if (isNextEntry) {
+      if (nextHref !== null && nextHref !== rawHref) {
+        return { ok: false, reason: 'Conflicting Link rel="next" targets' };
+      }
+      nextHref = rawHref;
+    }
+
+    if (pos >= linkHeader.length) {
+      return { ok: true, nextHref };
+    }
+    pos = skipLinkWhitespace(linkHeader, pos + 1);
+    if (pos >= linkHeader.length) {
+      return { ok: false, reason: "Trailing comma in Link header" };
+    }
+  }
+  return { ok: true, nextHref };
+}
+
+function resolveTrustedNextPageUrl(operation: string, baseUrl: URL, nextHref: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(nextHref, baseUrl);
+  } catch {
+    throw new GitHubCollectorError("api", `Invalid pagination Link target for ${operation}.`);
+  }
+  if (
+    parsed.protocol !== baseUrl.protocol ||
+    parsed.origin !== baseUrl.origin ||
+    parsed.pathname !== baseUrl.pathname ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    throw new GitHubCollectorError(
+      "api",
+      `Untrusted pagination Link target for ${operation}: expected ${baseUrl.origin}${baseUrl.pathname}.`,
+    );
+  }
+  return parsed.href;
+}
+
+async function collectRestPages<TParams, TResponseData, TItem>(options: {
+  readonly rest: Octokit;
+  readonly operation: string;
+  readonly endpoint: RestPageEndpoint<TParams, TResponseData>;
+  readonly params: TParams;
+  readonly extractItems: (data: TResponseData, operation: string) => readonly TItem[];
+  readonly truncateAtLimit?: boolean;
+}): Promise<TItem[]> {
+  const { rest, operation, endpoint, params, extractItems, truncateAtLimit = false } = options;
+  const initialRequest = endpoint.endpoint(params);
+  const baseUrl = new URL(initialRequest.url);
+  let nextUrl: string | null = initialRequest.url;
+  const items: TItem[] = [];
   let pages = 0;
-  let items = 0;
-  return <T>(response: {
-    readonly data: T[];
-    readonly headers: { readonly link?: string };
-  }): T[] => {
+
+  while (nextUrl !== null) {
+    const response = await rest.request<TResponseData>({
+      method: initialRequest.method,
+      url: nextUrl,
+      headers: initialRequest.headers,
+      ...(initialRequest.request === undefined ? {} : { request: initialRequest.request }),
+    });
+    const pageItems = extractItems(response.data, operation);
     pages += 1;
-    items += response.data.length;
-    const hasNextPage = /<[^>]+>;\s*rel="next"/.test(response.headers.link ?? "");
-    checkPaginationBounds(operation, pages, items, hasNextPage);
-    return response.data;
-  };
+
+    const rawLink = typeof response.headers.link === "string" ? response.headers.link : undefined;
+    const parsedLink = parseNextLinkTarget(rawLink);
+    if (!parsedLink.ok) {
+      throw new GitHubCollectorError(
+        "api",
+        `Malformed pagination Link header for ${operation}: ${parsedLink.reason}.`,
+      );
+    }
+    const trustedNextUrl =
+      parsedLink.nextHref === null
+        ? null
+        : resolveTrustedNextPageUrl(operation, baseUrl, parsedLink.nextHref);
+
+    if (truncateAtLimit) {
+      const remaining = MAX_CONNECTION_ITEMS - items.length;
+      items.push(...pageItems.slice(0, remaining));
+      if (
+        trustedNextUrl === null ||
+        pages >= MAX_CONNECTION_PAGES ||
+        items.length >= MAX_CONNECTION_ITEMS
+      ) {
+        return items;
+      }
+      nextUrl = trustedNextUrl;
+      continue;
+    }
+
+    items.push(...pageItems);
+    checkPaginationBounds(operation, pages, items.length, trustedNextUrl !== null);
+    nextUrl = trustedNextUrl;
+  }
+
+  return items;
+}
+
+function extractRestArray<TItem>(data: readonly TItem[], operation: string): readonly TItem[] {
+  if (!Array.isArray(data)) {
+    throw new GitHubCollectorError("api", `GitHub returned a non-array payload for ${operation}.`);
+  }
+  return data;
 }
 
 async function collectThreadComments(
@@ -713,8 +943,6 @@ export class GitHubCollector {
     });
     const evaluationSha = input.evaluationSha ?? pullRequest.head.sha;
     const policyVersion = input.policySha ?? pullRequest.base.sha;
-    let ancestryPages = 0;
-    let ancestryItems = 0;
 
     const [
       changedFiles,
@@ -727,62 +955,78 @@ export class GitHubCollector {
       commits,
     ] = await Promise.all([
       collectChangedFiles(this.graph, owner, repo, pullRequestNumber, retry),
-      this.rest.paginate(
-        this.rest.rest.issues.listComments,
-        {
+      collectRestPages({
+        rest: this.rest,
+        operation: "conversation_comments",
+        endpoint: this.rest.rest.issues.listComments,
+        params: {
           owner,
           repo,
           issue_number: pullRequestNumber,
           per_page: PAGE_SIZE,
         },
-        boundedRestPages("conversation_comments"),
-      ),
-      this.rest.paginate(
-        this.rest.rest.pulls.listReviews,
-        {
+        extractItems: extractRestArray,
+      }),
+      collectRestPages({
+        rest: this.rest,
+        operation: "reviews",
+        endpoint: this.rest.rest.pulls.listReviews,
+        params: {
           owner,
           repo,
           pull_number: pullRequestNumber,
           per_page: PAGE_SIZE,
         },
-        boundedRestPages("reviews"),
-      ),
-      this.rest.paginate(
-        this.rest.rest.checks.listForRef,
-        {
+        extractItems: extractRestArray,
+      }),
+      collectRestPages({
+        rest: this.rest,
+        operation: "check_runs",
+        endpoint: this.rest.rest.checks.listForRef,
+        params: {
           owner,
           repo,
           ref: evaluationSha,
           per_page: PAGE_SIZE,
         },
-        boundedRestPages("check_runs"),
-      ),
-      this.rest.paginate(
-        this.rest.rest.repos.listCommitStatusesForRef,
-        {
+        extractItems: (data, operation) => {
+          if (Array.isArray(data)) {
+            return data;
+          }
+          const record = asRecord(data);
+          if (record === null || !Array.isArray(record.check_runs)) {
+            throw new GitHubCollectorError(
+              "api",
+              `GitHub returned an invalid check_runs payload for ${operation}.`,
+            );
+          }
+          return data.check_runs;
+        },
+      }),
+      collectRestPages({
+        rest: this.rest,
+        operation: "commit_statuses",
+        endpoint: this.rest.rest.repos.listCommitStatusesForRef,
+        params: {
           owner,
           repo,
           ref: evaluationSha,
           per_page: PAGE_SIZE,
         },
-        boundedRestPages("commit_statuses"),
-      ),
+        extractItems: extractRestArray,
+      }),
       collectReviewThreads(this.graph, owner, repo, pullRequestNumber, retry),
       getPolicyContent(this.rest, owner, repo, policyVersion, configPath),
       // A bounded subset is sufficient to prove membership, never non-membership.
       // Missing historical commits keep findings unresolved in the normalizers.
-      this.rest.paginate(
-        this.rest.rest.repos.listCommits,
-        { owner, repo, sha: pullRequest.head.sha, per_page: PAGE_SIZE },
-        (response, done) => {
-          ancestryPages += 1;
-          const page = response.data.slice(0, MAX_CONNECTION_ITEMS - ancestryItems);
-          ancestryItems += page.length;
-          if (ancestryPages >= MAX_CONNECTION_PAGES || ancestryItems >= MAX_CONNECTION_ITEMS)
-            done();
-          return page;
-        },
-      ),
+      collectRestPages({
+        rest: this.rest,
+        operation: "commits",
+        endpoint: this.rest.rest.repos.listCommits,
+        params: { owner, repo, sha: pullRequest.head.sha, per_page: PAGE_SIZE },
+        extractItems: extractRestArray,
+        truncateAtLimit: true,
+      }),
     ]);
     const latestStatuses = new Map<string, (typeof statuses)[number]>();
     for (const status of statuses) {
