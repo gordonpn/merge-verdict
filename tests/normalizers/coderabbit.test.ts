@@ -1114,15 +1114,71 @@ ___
     expect(result.status).toBe("COMPLETED");
     expect(result.verdict).toBe("CHANGES_REQUESTED");
     expect(result.findings).toHaveLength(2);
+    expect(result.findings[0]?.id).toBe("coderabbit_review_805_2");
     expect(result.findings[0]?.severity).toBe("HIGH");
     expect(result.findings[0]?.isBlocking).toBe(true);
     expect(result.findings[0]?.title).toBe(
       "Potential issue: Missing authentication guard on admin route.",
     );
+    expect(result.findings[1]?.id).toBe("coderabbit_review_805_4");
     expect(result.findings[1]?.severity).toBe("MEDIUM");
     expect(result.findings[1]?.isBlocking).toBe(true);
     expect(result.findings[1]?.title).toBe(
       "Refactor suggestion: Extract shared validation helper.",
     );
+  });
+
+  it("ignores nested blockquote, plus-bullet, and ordered-list separators while keeping finding IDs stable", () => {
+    const reviews: GitHubReviewSubmission[] = [
+      {
+        id: 806,
+        reviewerLogin: "coderabbitai[bot]",
+        state: "COMMENTED",
+        commitSha: headSha,
+        submittedAt: "2026-10-01T10:00:00Z",
+        body: `## Actionable comments
+
+<details>
+<summary>Actionable comments outside diff</summary>
+- Potential issue: First finding keeps slot 1.
+> > ---
+> > - - -
++ ---
+1. ---
+2) ***
+> > Critical security finding: Nested blockquote finding keeps slot 7.
+1. Refactor suggestion: Numbered bullet finding keeps slot 8.
++ Potential issue: Plus bullet finding keeps slot 9.
+</details>`,
+        bodyDigest: "d806",
+      },
+    ];
+
+    const result = normalizeCodeRabbitReviewer({
+      headSha,
+      checkRuns: [],
+      reviewThreads: [],
+      reviews,
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(4);
+    expect(result.findings[0]?.id).toBe("coderabbit_review_806_1");
+    expect(result.findings[0]?.severity).toBe("HIGH");
+    expect(result.findings[1]?.id).toBe("coderabbit_review_806_7");
+    expect(result.findings[1]?.severity).toBe("BLOCKER");
+    expect(result.findings[1]?.title).toBe(
+      "Critical security finding: Nested blockquote finding keeps slot 7.",
+    );
+    expect(result.findings[2]?.id).toBe("coderabbit_review_806_8");
+    expect(result.findings[2]?.severity).toBe("MEDIUM");
+    expect(result.findings[2]?.title).toBe(
+      "Refactor suggestion: Numbered bullet finding keeps slot 8.",
+    );
+    expect(result.findings[3]?.id).toBe("coderabbit_review_806_9");
+    expect(result.findings[3]?.severity).toBe("HIGH");
+    expect(result.findings[3]?.title).toBe("Potential issue: Plus bullet finding keeps slot 9.");
   });
 });
