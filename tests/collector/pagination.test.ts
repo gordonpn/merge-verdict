@@ -393,7 +393,6 @@ describe("REST Link header validation and edge cases", () => {
       "second rel parameter per RFC 8288 Section 3.3",
       (nextHref: string) => `<${nextHref}>; rel="prev"; rel="next"`,
     ],
-    ["valueless first rel parameter", (nextHref: string) => `<${nextHref}>; rel; rel="next"`],
     [
       "unquoted rel=next inside query string with rel=prev",
       (nextHref: string) => `<${nextHref}&rel=next>; rel="prev"`,
@@ -424,6 +423,16 @@ describe("REST Link header validation and edge cases", () => {
     ],
     ["quote in unquoted parameter", (nextHref: string) => `<${nextHref}>; rel=ne"xt`],
     ["empty parameter value", (nextHref: string) => `<${nextHref}>; rel=`],
+    ["valueless rel parameter", (nextHref: string) => `<${nextHref}>; rel`],
+    [
+      "valueless rel parameter before rel=next",
+      (nextHref: string) => `<${nextHref}>; rel; rel="next"`,
+    ],
+    ["empty quoted rel parameter", (nextHref: string) => `<${nextHref}>; rel=""`],
+    [
+      "empty list entry between commas",
+      (nextHref: string) => `<${nextHref}>; rel="prev", , <${nextHref}>; rel="next"`,
+    ],
     [
       "conflicting rel=next targets",
       (nextHref: string) => `<${nextHref}>; rel="next", <${nextHref}&extra=1>; rel="next"`,

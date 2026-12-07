@@ -570,21 +570,26 @@ function parseNextLinkTarget(linkHeader: string | undefined): ParsedLinkTarget {
           return { ok: false, reason: "Invalid Link parameter value" };
         }
         pos = skipLinkWhitespace(linkHeader, parsed.nextIndex);
-        // RFC 8288 Section 3.3 honors only the first rel parameter per link-value.
-        if (paramName === "rel" && !sawRel) {
-          sawRel = true;
+        // RFC 8288 Section 3.3 requires a value and honors only the first rel per link-value.
+        if (paramName === "rel") {
           const tokens = parsed.quoted
             ? parsed.value
                 .trim()
                 .split(/\s+/)
                 .filter((token) => token.length > 0)
             : [parsed.value];
-          if (tokens.some((token) => token.toLowerCase() === "next")) {
-            isNextEntry = true;
+          if (tokens.length === 0) {
+            return { ok: false, reason: "Empty Link rel parameter value" };
+          }
+          if (!sawRel) {
+            sawRel = true;
+            if (tokens.some((token) => token.toLowerCase() === "next")) {
+              isNextEntry = true;
+            }
           }
         }
-      } else if (paramName === "rel" && !sawRel) {
-        sawRel = true;
+      } else if (paramName === "rel") {
+        return { ok: false, reason: "Missing value for Link rel parameter" };
       }
     }
 
