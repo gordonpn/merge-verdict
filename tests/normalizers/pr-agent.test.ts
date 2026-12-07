@@ -6,6 +6,7 @@ import type {
   GitHubCheckRun,
   GitHubConversationComment,
   GitHubPullRequestData,
+  GitHubReviewThread,
 } from "../../src/collector/github-collector.js";
 import { CHECK_RUN_CONCLUSIONS } from "../../src/models/check-run.js";
 import { createDefaultConfig } from "../../src/models/config.js";
@@ -903,6 +904,382 @@ Non-compliant requirements:
       evaluatedCommitSha: null,
       isFresh: false,
       verdict: "CHANGES_REQUESTED",
+    });
+  });
+
+  function inlineThread(
+    body: string,
+    overrides: Partial<GitHubReviewThread> = {},
+    commentAuthor: string | null = "github-actions[bot]",
+  ): GitHubReviewThread {
+    return {
+      id: "PRRT_thread_1",
+      isResolved: true,
+      resolvedByLogin: "fixture-owner",
+      isOutdated: false,
+      path: ".github/workflows/merge-verdict.yml",
+      startLine: 106,
+      line: 122,
+      originalStartLine: 106,
+      originalLine: 122,
+      comments: [
+        {
+          id: "PRRC_1",
+          authorLogin: commentAuthor,
+          body,
+          bodyDigest: digest(body),
+          path: ".github/workflows/merge-verdict.yml",
+          startLine: 106,
+          line: 122,
+          originalStartLine: 106,
+          originalLine: 122,
+          commitSha: headSha,
+          createdAt: "2026-11-19T10:00:00Z",
+          updatedAt: "2026-11-19T10:00:00Z",
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  function stateCommentWithFindings(
+    findings: readonly {
+      readonly finding_id: string;
+      readonly body: string;
+      readonly path?: string | null;
+      readonly line_start?: number | null;
+      readonly line_end?: number | null;
+      readonly state: string;
+    }[],
+  ): string {
+    return fixture("state-comment.md").replace(
+      "{{state}}",
+      JSON.stringify({
+        schema_version: 1,
+        last_run: { head_sha: headSha, complete: true, kind: "full" },
+        findings,
+      }),
+    );
+  }
+
+  it("reconciles ACTIVE state findings uniquely matched to owner- or bot-resolved inline PR-Agent threads", () => {
+    const bodyOne = "**Summary injection**\n\nStatic contract check.";
+    const bodyTwo = "**Gate bypass scope**\n\nConfirm downstream condition.";
+    const commentBody = stateCommentWithFindings([
+      {
+        finding_id: "599630529f38",
+        body: bodyOne,
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 106,
+        line_end: 122,
+        state: "ACTIVE",
+      },
+      {
+        finding_id: "e93b6972fb71",
+        body: bodyTwo,
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 72,
+        line_end: 73,
+        state: "ACTIVE",
+      },
+    ]);
+
+    const result = normalizePrAgentReviewer({
+      headSha,
+      repository: "Fixture-Owner/Merge-Verdict",
+      conversationComments: [comment(commentBody)],
+      checkRuns: [check()],
+      reviewThreads: [
+        inlineThread(
+          `${bodyOne.replace("\n\n", "\r\n\r\n")}\r\n\r\n<!-- pr-agent-dedup: 239e03b21cde -->\r\n<!-- pr-agent-key-issue-location: 0691dc14081f -->  `,
+          { id: "PRRT_1", resolvedByLogin: "fixture-owner" },
+        ),
+        inlineThread(
+          `${bodyTwo}\n\n<!-- pr-agent-key-issue-location: b4eaf3befd4d -->`,
+          {
+            id: "PRRT_2",
+            startLine: null,
+            line: null,
+            originalStartLine: 72,
+            originalLine: 73,
+            resolvedByLogin: "PR-Agent",
+          },
+          "pr-agent",
+        ),
+      ],
+    });
+
+    expect(result).toMatchObject({
+      status: "COMPLETED",
+      verdict: "APPROVE",
+      isFresh: true,
+    });
+    expect(result.findings).toEqual([
+      expect.objectContaining({
+        id: "pr-agent-599630529f38",
+        isResolved: true,
+        isBlocking: false,
+        threadId: "PRRT_1",
+        resolvedBy: "fixture-owner",
+      }),
+      expect.objectContaining({
+        id: "pr-agent-e93b6972fb71",
+        isResolved: true,
+        isBlocking: false,
+        threadId: "PRRT_2",
+        resolvedBy: "PR-Agent",
+      }),
+    ]);
+  });
+
+  it("keeps ACTIVE findings blocking when matched inline thread is unresolved or resolved by an untrusted contributor", () => {
+    const body = "**Summary injection**\n\nStatic contract check.";
+    const commentBody = stateCommentWithFindings([
+      {
+        finding_id: "599630529f38",
+        body,
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 106,
+        line_end: 122,
+        state: "ACTIVE",
+      },
+    ]);
+
+    for (const threadOverrides of [
+      { isResolved: false, resolvedByLogin: null },
+      { isResolved: true, resolvedByLogin: null },
+      { isResolved: true, resolvedByLogin: "external-contributor" },
+    ]) {
+      const result = normalizePrAgentReviewer({
+        headSha,
+        repository: "fixture-owner/merge-verdict",
+        conversationComments: [comment(commentBody)],
+        checkRuns: [check()],
+        reviewThreads: [
+          inlineThread(`${body}\n\n<!-- pr-agent-dedup: 239e03b21cde -->`, threadOverrides),
+        ],
+      });
+
+      expect(result.verdict).toBe("CHANGES_REQUESTED");
+      expect(result.findings[0]).toMatchObject({
+        id: "pr-agent-599630529f38",
+        isResolved: false,
+        isBlocking: true,
+      });
+      expect(result.findings[0]?.threadId).toBeUndefined();
+      expect(result.findings[0]?.resolvedBy).toBeUndefined();
+    }
+  });
+
+  it.each([undefined, "", "fixture-owner", "fixture-owner/", "/merge-verdict", "a/b/c"])(
+    "fails closed for owner-resolved threads when repository is missing or malformed (%s)",
+    (repository) => {
+      const body = "**Summary injection**\n\nStatic contract check.";
+      const commentBody = stateCommentWithFindings([
+        {
+          finding_id: "599630529f38",
+          body,
+          path: ".github/workflows/merge-verdict.yml",
+          line_start: 106,
+          line_end: 122,
+          state: "ACTIVE",
+        },
+      ]);
+
+      const result = normalizePrAgentReviewer({
+        headSha,
+        ...(repository !== undefined ? { repository } : {}),
+        conversationComments: [comment(commentBody)],
+        checkRuns: [check()],
+        reviewThreads: [inlineThread(`${body}\n\n<!-- pr-agent-dedup: 239e03b21cde -->`)],
+      });
+
+      expect(result.verdict).toBe("CHANGES_REQUESTED");
+      expect(result.findings[0]).toMatchObject({
+        isResolved: false,
+        isBlocking: true,
+      });
+    },
+  );
+
+  it("fails closed when multiple identical candidate inline threads match (ambiguous)", () => {
+    const body = "**Summary injection**\n\nStatic contract check.";
+    const commentBody = stateCommentWithFindings([
+      {
+        finding_id: "599630529f38",
+        body,
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 106,
+        line_end: 122,
+        state: "ACTIVE",
+      },
+    ]);
+
+    const result = normalizePrAgentReviewer({
+      headSha,
+      repository: "fixture-owner/merge-verdict",
+      conversationComments: [comment(commentBody)],
+      checkRuns: [check()],
+      reviewThreads: [
+        inlineThread(`${body}\n\n<!-- pr-agent-dedup: 111111111111 -->`, { id: "PRRT_1" }),
+        inlineThread(`${body}\n\n<!-- pr-agent-dedup: 222222222222 -->`, { id: "PRRT_2" }),
+      ],
+    });
+
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings[0]).toMatchObject({
+      isResolved: false,
+      isBlocking: true,
+    });
+  });
+
+  it("rejects threads without PR-Agent markers, from non-PR-Agent authors, or with mismatched path, body, or lines", () => {
+    const body = "**Summary injection**\n\nStatic contract check.";
+    const commentBody = stateCommentWithFindings([
+      {
+        finding_id: "599630529f38",
+        body,
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 106,
+        line_end: 122,
+        state: "ACTIVE",
+      },
+    ]);
+
+    const nonMatchingThreads: GitHubReviewThread[] = [
+      inlineThread(body, { id: "PRRT_no_marker" }),
+      inlineThread(
+        `${body}\n\n<!-- pr-agent-dedup: 1 -->`,
+        { id: "PRRT_wrong_author" },
+        "sourcery-ai[bot]",
+      ),
+      inlineThread(`${body}\n\n<!-- pr-agent-dedup: 1 -->`, {
+        id: "PRRT_wrong_path",
+        path: "other.yml",
+      }),
+      inlineThread("Different body\n\n<!-- pr-agent-dedup: 1 -->", { id: "PRRT_wrong_body" }),
+      inlineThread(`${body}\n\n<!-- pr-agent-dedup: 1 -->\n<!-- other -->`, {
+        id: "PRRT_extra_html",
+      }),
+      inlineThread(`${body}\n\n<!-- pr-agent-dedup: 1 --> trailing`, { id: "PRRT_trailing_text" }),
+      inlineThread("<!-- pr-agent-dedup: 1 -->", { id: "PRRT_marker_only" }),
+      inlineThread(`${body}\n\n<!-- pr-agent-dedup: 1 -->`, {
+        id: "PRRT_disjoint_lines",
+        startLine: 10,
+        line: 20,
+        originalStartLine: 10,
+        originalLine: 20,
+      }),
+      inlineThread(`${body}\n\n<!-- pr-agent-dedup: 1 -->`, {
+        id: "PRRT_empty_comments",
+        comments: [],
+      }),
+    ];
+
+    const result = normalizePrAgentReviewer({
+      headSha,
+      repository: "fixture-owner/merge-verdict",
+      conversationComments: [comment(commentBody)],
+      checkRuns: [check()],
+      reviewThreads: nonMatchingThreads,
+    });
+
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings[0]).toMatchObject({
+      isResolved: false,
+      isBlocking: true,
+    });
+  });
+
+  it("handles findings with omitted or partial line metadata and keeps CHANGES_REQUESTED when another finding remains unresolved", () => {
+    const resolvedBody = "**Resolved via thread**";
+    const remainingBody = "**Still active**";
+    const commentBody = stateCommentWithFindings([
+      {
+        finding_id: "f-no-lines",
+        body: resolvedBody,
+        path: ".github/workflows/merge-verdict.yml",
+        state: "ACTIVE",
+      },
+      {
+        finding_id: "f-line-end-only",
+        body: "**Line end only**",
+        path: ".github/workflows/merge-verdict.yml",
+        line_end: 50,
+        state: "ACTIVE",
+      },
+      {
+        finding_id: "f-inverted",
+        body: "**Inverted range**",
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 60,
+        line_end: 40,
+        state: "ACTIVE",
+      },
+      {
+        finding_id: "f-already-fixed",
+        body: "**Already fixed**",
+        state: "FIXED",
+      },
+      {
+        finding_id: "f-still-active",
+        body: remainingBody,
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 200,
+        state: "ACTIVE",
+      },
+    ]);
+
+    const result = normalizePrAgentReviewer({
+      headSha,
+      repository: "fixture-owner/merge-verdict",
+      conversationComments: [comment(commentBody)],
+      checkRuns: [check()],
+      reviewThreads: [
+        inlineThread(`${resolvedBody}\n\n<!-- pr-agent-dedup: a1 -->`, {
+          id: "PRRT_no_lines",
+          startLine: null,
+          line: null,
+          originalStartLine: null,
+          originalLine: null,
+        }),
+        inlineThread("**Line end only**\n\n<!-- pr-agent-dedup: a2 -->", {
+          id: "PRRT_line_end",
+          startLine: null,
+          line: 50,
+          originalStartLine: null,
+          originalLine: 50,
+        }),
+        inlineThread("**Inverted range**\n\n<!-- pr-agent-dedup: a3 -->", {
+          id: "PRRT_inverted",
+          startLine: 40,
+          line: 60,
+        }),
+      ],
+    });
+
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings.find((f) => f.id === "pr-agent-f-no-lines")).toMatchObject({
+      isResolved: true,
+      isBlocking: false,
+      threadId: "PRRT_no_lines",
+    });
+    expect(result.findings.find((f) => f.id === "pr-agent-f-line-end-only")).toMatchObject({
+      isResolved: true,
+      isBlocking: false,
+      threadId: "PRRT_line_end",
+    });
+    expect(result.findings.find((f) => f.id === "pr-agent-f-inverted")).toMatchObject({
+      isResolved: false,
+      isBlocking: true,
+    });
+    expect(result.findings.find((f) => f.id === "pr-agent-f-already-fixed")).toMatchObject({
+      isResolved: true,
+      isBlocking: false,
+    });
+    expect(result.findings.find((f) => f.id === "pr-agent-f-still-active")).toMatchObject({
+      isResolved: false,
+      isBlocking: true,
     });
   });
 });
