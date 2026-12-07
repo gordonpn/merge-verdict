@@ -10,7 +10,8 @@ import { canonicalizeCommitSha } from "../models/snapshot.js";
 import type { NormalizerInput, ReviewerNormalizer } from "./types.js";
 import { resolveThreadLineRange, stripMarkdownPunctuation } from "./utils.js";
 
-const PR_AGENT_LOGINS = new Set([
+const PR_AGENT_LOGINS = new Set(["github-actions", "github-actions[bot]"]);
+const INLINE_PR_AGENT_LOGINS = new Set([
   "github-actions",
   "github-actions[bot]",
   "pr-agent",
@@ -273,6 +274,10 @@ function isPrAgentAuthor(login: string | null): boolean {
   return login !== null && PR_AGENT_LOGINS.has(login.trim().toLowerCase());
 }
 
+function isInlinePrAgentAuthor(login: string | null): boolean {
+  return login !== null && INLINE_PR_AGENT_LOGINS.has(login.trim().toLowerCase());
+}
+
 function getRepositoryOwner(repository?: string): string | null {
   if (!repository) {
     return null;
@@ -284,10 +289,7 @@ function getRepositoryOwner(repository?: string): string | null {
 }
 
 function isTrustedResolver(login: string | null, repoOwner: string | null): boolean {
-  if (login === null) {
-    return false;
-  }
-  return isPrAgentAuthor(login) || (repoOwner !== null && login.trim().toLowerCase() === repoOwner);
+  return repoOwner !== null && login !== null && login.trim().toLowerCase() === repoOwner;
 }
 
 function normalizeFindingText(text: string): string {
@@ -327,14 +329,20 @@ interface CandidateInlineThread {
 
 function collectCandidateInlineThreads(
   reviewThreads: readonly GitHubReviewThread[] | undefined,
+  normalizedHeadSha: string,
 ): CandidateInlineThread[] {
   const result: CandidateInlineThread[] = [];
   for (const thread of reviewThreads ?? []) {
+    if (thread.isOutdated) {
+      continue;
+    }
     const firstComment = thread.comments[0];
     if (
       !firstComment ||
-      !isPrAgentAuthor(firstComment.authorLogin) ||
-      !hasPrAgentInlineMarker(firstComment.body)
+      !isInlinePrAgentAuthor(firstComment.authorLogin) ||
+      !hasPrAgentInlineMarker(firstComment.body) ||
+      !firstComment.commitSha ||
+      canonicalizeCommitSha(firstComment.commitSha) !== normalizedHeadSha
     ) {
       continue;
     }
@@ -469,16 +477,17 @@ export function normalizePrAgentReviewer(input: NormalizerInput): ReviewerExecut
     .sort((a, b) => b.id - a.id)[0];
 
   const repoOwner = getRepositoryOwner(input.repository);
-  const candidateThreads = collectCandidateInlineThreads(input.reviewThreads);
+  const candidateThreads = collectCandidateInlineThreads(input.reviewThreads, normalizedHeadSha);
   const findings: NormalizedFinding[] =
     comment && !isStaleComment ? ticketFindings(body, comment.id, stateSpan) : [];
   if (!isStaleComment) {
     for (const finding of state?.findings ?? []) {
       const normalizedState = finding.state.toUpperCase();
       const stateResolved = normalizedState === "RESOLVED" || normalizedState === "FIXED";
-      const matchedThread = stateResolved
-        ? undefined
-        : findReconciledThread(finding, candidateThreads, repoOwner);
+      const matchedThread =
+        stateResolved || !provenCommentTrusted
+          ? undefined
+          : findReconciledThread(finding, candidateThreads, repoOwner);
       const resolved = stateResolved || matchedThread !== undefined;
       findings.push({
         id: `pr-agent-${finding.finding_id}`,

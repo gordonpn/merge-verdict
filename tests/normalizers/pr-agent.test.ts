@@ -962,7 +962,7 @@ Non-compliant requirements:
     );
   }
 
-  it("reconciles ACTIVE state findings uniquely matched to owner- or bot-resolved inline PR-Agent threads", () => {
+  it("reconciles ACTIVE state findings uniquely matched to owner-resolved head inline PR-Agent threads", () => {
     const bodyOne = "**Summary injection**\n\nStatic contract check.";
     const bodyTwo = "**Gate bypass scope**\n\nConfirm downstream condition.";
     const commentBody = stateCommentWithFindings([
@@ -992,17 +992,18 @@ Non-compliant requirements:
       reviewThreads: [
         inlineThread(
           `${bodyOne.replace("\n\n", "\r\n\r\n")}\r\n\r\n<!-- pr-agent-dedup: 239e03b21cde -->\r\n<!-- pr-agent-key-issue-location: 0691dc14081f -->  `,
-          { id: "PRRT_1", resolvedByLogin: "fixture-owner" },
+          { id: "PRRT_1", isOutdated: false, resolvedByLogin: "fixture-owner" },
         ),
         inlineThread(
           `${bodyTwo}\n\n<!-- pr-agent-key-issue-location: b4eaf3befd4d -->`,
           {
             id: "PRRT_2",
+            isOutdated: false,
             startLine: null,
             line: null,
             originalStartLine: 72,
             originalLine: 73,
-            resolvedByLogin: "PR-Agent",
+            resolvedByLogin: "Fixture-Owner",
           },
           "pr-agent",
         ),
@@ -1027,12 +1028,12 @@ Non-compliant requirements:
         isResolved: true,
         isBlocking: false,
         threadId: "PRRT_2",
-        resolvedBy: "PR-Agent",
+        resolvedBy: "Fixture-Owner",
       }),
     ]);
   });
 
-  it("keeps ACTIVE findings blocking when matched inline thread is unresolved or resolved by an untrusted contributor", () => {
+  it("keeps ACTIVE findings blocking when matched inline thread is unresolved or resolved by a bot or untrusted contributor", () => {
     const body = "**Summary injection**\n\nStatic contract check.";
     const commentBody = stateCommentWithFindings([
       {
@@ -1049,6 +1050,10 @@ Non-compliant requirements:
       { isResolved: false, resolvedByLogin: null },
       { isResolved: true, resolvedByLogin: null },
       { isResolved: true, resolvedByLogin: "external-contributor" },
+      { isResolved: true, resolvedByLogin: "github-actions" },
+      { isResolved: true, resolvedByLogin: "github-actions[bot]" },
+      { isResolved: true, resolvedByLogin: "pr-agent" },
+      { isResolved: true, resolvedByLogin: "pr-agent[bot]" },
     ]) {
       const result = normalizePrAgentReviewer({
         headSha,
@@ -1319,5 +1324,107 @@ Non-compliant requirements:
       isBlocking: true,
     });
     expect(result.findings[0]?.threadId).toBeUndefined();
+  });
+
+  it("rejects outdated threads and threads whose first comment commitSha does not match headSha", () => {
+    const body = "**Summary injection**\n\nStatic contract check.";
+    const commentBody = stateCommentWithFindings([
+      {
+        finding_id: "599630529f38",
+        body,
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 106,
+        line_end: 122,
+        state: "ACTIVE",
+      },
+    ]);
+    const markedBody = `${body}\n\n<!-- pr-agent-dedup: 239e03b21cde -->`;
+
+    const outdated = normalizePrAgentReviewer({
+      headSha,
+      repository: "fixture-owner/merge-verdict",
+      conversationComments: [comment(commentBody)],
+      checkRuns: [check()],
+      reviewThreads: [inlineThread(markedBody, { id: "PRRT_outdated", isOutdated: true })],
+    });
+    expect(outdated.verdict).toBe("CHANGES_REQUESTED");
+    expect(outdated.findings[0]).toMatchObject({ isResolved: false, isBlocking: true });
+
+    for (const staleSha of [null, "1".repeat(40)]) {
+      const baseThread = inlineThread(markedBody, { id: "PRRT_stale_sha" });
+      const firstComment = baseThread.comments[0];
+      if (!firstComment) throw new Error("expected first comment");
+      const staleResult = normalizePrAgentReviewer({
+        headSha,
+        repository: "fixture-owner/merge-verdict",
+        conversationComments: [comment(commentBody)],
+        checkRuns: [check()],
+        reviewThreads: [
+          {
+            ...baseThread,
+            comments: [{ ...firstComment, commitSha: staleSha }],
+          },
+        ],
+      });
+      expect(staleResult.verdict).toBe("CHANGES_REQUESTED");
+      expect(staleResult.findings[0]).toMatchObject({ isResolved: false, isBlocking: true });
+    }
+  });
+
+  it("skips thread reconciliation when state comment provenance is unverified", () => {
+    const body = "**Summary injection**\n\nStatic contract check.";
+    const commentBody = stateCommentWithFindings([
+      {
+        finding_id: "599630529f38",
+        body,
+        path: ".github/workflows/merge-verdict.yml",
+        line_start: 106,
+        line_end: 122,
+        state: "ACTIVE",
+      },
+    ]);
+
+    const result = normalizePrAgentReviewer({
+      headSha,
+      repository: "fixture-owner/merge-verdict",
+      conversationComments: [comment(commentBody, { id: 101, bodyDigest: digest(commentBody) })],
+      checkRuns: [check({ appSlug: "github-actions" })],
+      reviewThreads: [inlineThread(`${body}\n\n<!-- pr-agent-dedup: 239e03b21cde -->`)],
+      prAgentProvenance: {
+        status: "unverified",
+        workflowPath: ".github/workflows/other.yml",
+        runId: 999,
+        headSha: null,
+        commentId: null,
+        bodyDigest: null,
+      },
+    });
+
+    expect(result.status).toBe("PENDING");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings[0]).toMatchObject({
+      id: "pr-agent-599630529f38",
+      isResolved: false,
+      isBlocking: true,
+    });
+    expect(result.findings[0]?.threadId).toBeUndefined();
+  });
+
+  it("rejects pr-agent[bot] and pr-agent conversation comments for state selection", () => {
+    for (const authorLogin of ["pr-agent", "pr-agent[bot]"]) {
+      const result = normalizePrAgentReviewer({
+        headSha,
+        repository: "fixture-owner/merge-verdict",
+        conversationComments: [comment(stateComment(true, "RESOLVED"), { authorLogin })],
+      });
+
+      expect(result).toMatchObject({
+        status: "PENDING",
+        evaluatedCommitSha: null,
+        isFresh: false,
+        verdict: "NONE",
+        findings: [],
+      });
+    }
   });
 });
