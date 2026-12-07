@@ -45,7 +45,12 @@ function pageInfo(page: number, totalPages: number) {
   return { hasNextPage: page < totalPages, endCursor: page < totalPages ? String(page) : null };
 }
 
-function fixture(target: Operation, itemsPerPage: number, totalPages: number) {
+function fixture(
+  target: Operation,
+  itemsPerPage: number,
+  totalPages: number,
+  formatLink?: (nextHref: string, page: number) => string | undefined,
+) {
   let targetPages = 0;
   const response = (data: unknown, url: string, headers: Record<string, string> = {}) => {
     const result = new Response(JSON.stringify(data), {
@@ -158,8 +163,15 @@ function fixture(target: Operation, itemsPerPage: number, totalPages: number) {
           }));
     const next = new URL(url);
     next.searchParams.set("page", String(page + 1));
-    const headers =
-      operation === target && page < totalPages ? { link: `<${next.href}>; rel="next"` } : {};
+    const linkValue =
+      operation === target
+        ? formatLink
+          ? formatLink(next.href, page)
+          : page < totalPages
+            ? `<${next.href}>; rel="next"`
+            : undefined
+        : undefined;
+    const headers = linkValue === undefined ? {} : { link: linkValue };
     return response(
       operation === "check_runs" ? { total_count: records.length, check_runs: records } : records,
       url.href,
@@ -199,6 +211,52 @@ function resultCount(
   }
 }
 
+type RestOperation = "conversation_comments" | "reviews" | "check_runs" | "commit_statuses";
+const restOperations: readonly RestOperation[] = [
+  "conversation_comments",
+  "reviews",
+  "check_runs",
+  "commit_statuses",
+];
+
+function restResultIdentifiers(
+  result: Awaited<ReturnType<GitHubCollector["collectPullRequest"]>>,
+  operation: RestOperation,
+): readonly { readonly key: string | number; readonly field: string | null }[] {
+  switch (operation) {
+    case "conversation_comments":
+      return result.conversationComments.map((item) => ({ key: item.id, field: item.body }));
+    case "reviews":
+      return result.reviews.map((item) => ({ key: item.id, field: item.state }));
+    case "check_runs":
+      return result.checkRuns.map((item) => ({ key: item.id, field: item.name }));
+    case "commit_statuses":
+      return result.commitStatuses.map((item) => ({ key: item.context, field: item.state }));
+  }
+}
+
+function expectedRestIdentifiers(
+  operation: RestOperation,
+  count: number,
+): readonly { readonly key: string | number; readonly field: string | null }[] {
+  return Array.from({ length: count }, (_, id) => {
+    switch (operation) {
+      case "conversation_comments":
+        return { key: id, field: "finding" };
+      case "reviews":
+        return { key: id, field: "APPROVED" };
+      case "check_runs":
+        return { key: id, field: `check-${id}` };
+      case "commit_statuses":
+        return { key: `context-${id}`, field: "APPROVED" };
+      default: {
+        const exhaustive: never = operation;
+        return exhaustive;
+      }
+    }
+  });
+}
+
 describe.each(operations)("pagination bounds: %s", (operation) => {
   it("accepts exactly 1000 items across 10 complete pages", async () => {
     const subject = fixture(operation, 100, 10);
@@ -227,6 +285,67 @@ describe.each(operations)("pagination bounds: %s", (operation) => {
   it("rejects 1000 items with continuation before requesting another page", async () => {
     const subject = fixture(operation, 100, 11);
     await expect(subject.collect()).rejects.toMatchObject({ kind: "api" });
+    expect(subject.pages()).toBe(10);
+  });
+});
+
+describe.each(restOperations)("REST Link parameter variants: %s", (operation) => {
+  it.each([
+    '; type="application/json"; rel="next"',
+    "; rel=next",
+    '; rel="prev next"',
+    '; ReL="NeXt"',
+  ])("collects all pages with exact IDs and fields for %s", async (parameters) => {
+    const subject = fixture(operation, 2, 2, (nextHref, page) =>
+      page < 2 ? `<${nextHref}>${parameters}` : undefined,
+    );
+
+    const result = await subject.collect();
+
+    expect(restResultIdentifiers(result, operation)).toEqual(expectedRestIdentifiers(operation, 4));
+    expect(subject.pages()).toBe(2);
+  });
+
+  it.each([
+    '; rel="prev"',
+    '; rel="next-page"',
+    '; rel="notnext"',
+    '; title="see; rel=\\"next\\""; rel="prev"',
+  ])("does not infer next page for non-next relation %s", async (parameters) => {
+    const subject = fixture(operation, 2, 1, (nextHref, page) =>
+      page === 1 ? `<${nextHref}>${parameters}` : undefined,
+    );
+
+    const result = await subject.collect();
+
+    expect(restResultIdentifiers(result, operation)).toEqual(expectedRestIdentifiers(operation, 2));
+    expect(subject.pages()).toBe(1);
+  });
+
+  it.each([
+    '; type="application/json"; rel="next"',
+    "; rel=next",
+    '; rel="prev next"',
+    '; ReL="NeXt"',
+  ])("fails closed at page cap when %s signals continuation", async (parameters) => {
+    const subject = fixture(operation, 1, 11, (nextHref) => `<${nextHref}>${parameters}`);
+
+    await expect(subject.collect()).rejects.toMatchObject({
+      name: "GitHubCollectorError",
+      kind: "api",
+      message: expect.stringContaining(`Pagination limit exceeded for ${operation}`),
+    });
+    expect(subject.pages()).toBe(10);
+  });
+
+  it("fails closed at item cap when unquoted rel=next signals continuation", async () => {
+    const subject = fixture(operation, 100, 11, (nextHref) => `<${nextHref}>; rel=next`);
+
+    await expect(subject.collect()).rejects.toMatchObject({
+      name: "GitHubCollectorError",
+      kind: "api",
+      message: expect.stringContaining(`Pagination limit exceeded for ${operation}`),
+    });
     expect(subject.pages()).toBe(10);
   });
 });
