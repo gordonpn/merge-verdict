@@ -45,7 +45,7 @@ const EXACT_VERDICTS: Readonly<Record<string, RawVerdict>> = {
   APPROVE: "APPROVE",
 };
 const RETRACTION_PATTERNS: readonly RegExp[] = [
-  /\bno confirmed (?:defect|bug|regression)\b/i,
+  /\bno confirmed (?:defect|bug|regression)\b(?!\s+(?:in|on|for)\s+the\s+(?!diff\b|pr\b|change\b|patch\b|code\b))/i,
   /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)(?:(?:actually|there is)\s+)?no defect(?:\s+(?:here|remains|confirmed|found))?(?=[.!?;]|$)/i,
   /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression\s+(?:here|in this (?:diff|pr|change))(?=[.!?;]|$))|defect-worthy)\b/i,
   /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)|was\s+introduced(?:\s+(?:here|by this (?:change|diff|pr)))?))?(?=[.!?;]|$)/i,
@@ -53,16 +53,17 @@ const RETRACTION_PATTERNS: readonly RegExp[] = [
   /\b(?:retract|withdraw)(?:ing|ed|s)? this(?=[.!?;]|$)/i,
   /\bdowngrad(?:e|ed|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
   /\b(?:this is|place it as an?) advisory\b[^.\n]*\bnot (?:blocker|critical|high|medium)\b/i,
-  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)confirmed ok(?=[.!?;]|$)/i,
+  /\bconfirmed ok(?=[.!?;]|$)/i,
   /\bno issue;\s*(?:documenting|no change)\b/i,
   /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:actually\s+)?no issue\s+(?:here|found)(?=[.!?;]|$)/i,
   /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:re-check:\s*)?no changes? required(?=[.!?;]|$)/i,
   /\bdropping this(?:\s+from)?\s+findings?\b/i,
+  /\bremoved after (?:tracing|re-?checking|verification|re-?reading)\b/i,
 ];
-const NEGATED_PREFIX =
-  /\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|cannot|can't|won't|should not|shouldn't)\s+$/i;
-const TRAILING_CONTRAST = /\b(?:but|however|yet|although|though|while|except|unless)\b/i;
-const LEADING_CONTRAST = /^(?:[-*•]\s+)?(?:but|however|yet|although|though|except|unless)\b/i;
+const DISQUALIFYING_PREFIX =
+  /(?:\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|cannot|can't|won't|would|wouldn't|could|couldn't|might|may|will|shall|should|shouldn't|if|unless|once|until)\b|'(?:d|ll)\b)/i;
+const TRAILING_CONTRAST =
+  /\b(?:but|however|yet|although|though|while|except|unless|if|once|until|provided|assuming|when|nevertheless|nonetheless|regardless|still|that said|even so)\b/i;
 
 type VerdictExtraction =
   | { readonly kind: "verdict"; readonly rawVerdict: RawVerdict }
@@ -605,7 +606,8 @@ function stripInlineCodeSpans(line: string): string {
       search += closeLength;
     }
     if (closedAt !== -1) {
-      out += " ";
+      const spanNewlines = line.slice(index, closedAt).match(/\n/g)?.length ?? 0;
+      out += spanNewlines > 0 ? "\n".repeat(spanNewlines) : " ";
       index = closedAt;
     } else {
       out += line.slice(index, index + runLength);
@@ -620,6 +622,9 @@ function stripMarkdownFormatting(line: string): string {
 }
 
 function matchesStandaloneRetraction(prose: string): boolean {
+  if (prose.trimEnd().endsWith("?")) {
+    return false;
+  }
   for (const pattern of RETRACTION_PATTERNS) {
     const globalPattern = new RegExp(
       pattern.source,
@@ -627,8 +632,9 @@ function matchesStandaloneRetraction(prose: string): boolean {
     );
     for (const match of prose.matchAll(globalPattern)) {
       const prefix = prose.slice(0, match.index);
+      const clausePrefix = prefix.slice(prefix.lastIndexOf(";") + 1);
       const trailing = prose.slice(match.index + match[0].length);
-      if (!NEGATED_PREFIX.test(prefix) && !TRAILING_CONTRAST.test(trailing)) {
+      if (!DISQUALIFYING_PREFIX.test(clausePrefix) && !TRAILING_CONTRAST.test(trailing)) {
         return true;
       }
     }
@@ -644,23 +650,42 @@ function isRetractedFinding(
   let activeBullet: BulletOwner | null = initialOwner;
   let inBlockquoteParagraph = false;
   let retracted = false;
-  let paragraphLines: string[] = [];
+  const seedBulletTitle =
+    initialOwner !== null &&
+    entryLines[0] !== undefined &&
+    entryLines[0].trim().length > 0 &&
+    !nextFenceState(entryLines[0], null) &&
+    stripBlockquotePrefix(entryLines[0]) === null &&
+    !HORIZONTAL_RULE.test(entryLines[0]) &&
+    !/^ {0,3}#{1,6}(?:[ \t]|$)/.test(entryLines[0]);
+  let skipFirstLineInParagraph = seedBulletTitle;
+  let paragraphLines: string[] = seedBulletTitle ? [entryLines[0] ?? ""] : [];
 
   const flushParagraph = (): void => {
     if (paragraphLines.length === 0) {
       return;
     }
     const stripped = stripInlineCodeSpans(paragraphLines.join("\n"));
-    for (const line of stripped.split("\n")) {
-      const prose = stripMarkdownFormatting(line).trimStart();
-      if (LEADING_CONTRAST.test(prose)) {
-        retracted = false;
-      }
-      if (matchesStandaloneRetraction(prose)) {
-        retracted = true;
-      }
+    let bodyText = stripped;
+    if (skipFirstLineInParagraph) {
+      const newlineIndex = stripped.indexOf("\n");
+      bodyText = newlineIndex === -1 ? "" : stripped.slice(newlineIndex + 1);
+      skipFirstLineInParagraph = false;
     }
+    const paragraph = stripMarkdownFormatting(bodyText)
+      .replace(/\s*\n\s*/g, " ")
+      .trim();
     paragraphLines = [];
+    if (paragraph.length === 0) {
+      return;
+    }
+    for (const rawSentence of paragraph.split(/(?<=[.!?]+)(?:\s+|$)/)) {
+      const sentence = rawSentence.trim();
+      if (sentence.length === 0) {
+        continue;
+      }
+      retracted = matchesStandaloneRetraction(sentence);
+    }
   };
 
   // Start at index 1 so phrases in the finding title never mark an open defect as retracted.
@@ -750,6 +775,7 @@ function isRetractedFinding(
       }
     } else if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(contentLine)) {
       flushParagraph();
+      continue;
     }
 
     paragraphLines.push(contentLine);

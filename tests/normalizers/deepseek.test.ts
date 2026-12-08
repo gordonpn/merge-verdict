@@ -2682,4 +2682,180 @@ None.`,
       ["HIGH", true, false],
     ]);
   });
+
+  it.each([
+    ["affirmative withdraw finding", "I withdraw this finding."],
+    ["wrapped affirmative withdrawal", "I withdraw\nthis finding."],
+    ["unqualified no confirmed defect", "No confirmed defect."],
+    [
+      "removed after tracing trailing note",
+      "No defect; retracted.\n*(Removed after tracing: equivalent semantics.)*",
+    ],
+  ])("resolves affirmative retractions under tightened rules (%s)", (_label, proseLine) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      `### 1. HIGH: Withdrawn item (${_label})`,
+      proseLine,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `tightened-positive-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.isResolved).toBe(true);
+  });
+
+  it("handles bullet titles with inline code spans closing before a genuine retraction", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- **HIGH**: Check `foo",
+      "  bar` - actually no defect here.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: "bullet-title-code-span-before-retraction",
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.isResolved).toBe(true);
+  });
+
+  it.each([
+    [
+      "conditional would withdraw if",
+      "I would withdraw this finding if the null check were added.",
+    ],
+    ["future will withdraw once", "I will withdraw this finding once tests pass."],
+    ["leading if conditional withdraw", "If the null check is added, I withdraw this finding."],
+    ["contraction would withdraw", "I'd withdraw this finding."],
+    ["wrapped negation across soft line break", "Do not\nwithdraw this finding."],
+    [
+      "component reassurance followed by open defect",
+      "No confirmed defect in the parser. The writer still drops the null check.",
+    ],
+    [
+      "open defect followed by component reassurance",
+      "The writer still drops the null check. No confirmed defect in the parser.",
+    ],
+    [
+      "that said rebuttal after confirmed ok",
+      "Confirmed OK on re-read. That said, the null check is definitely still missing.",
+    ],
+    ["even so rebuttal after confirmed ok", "Confirmed OK. Even so, the error path throws."],
+    [
+      "nevertheless rebuttal after confirmed ok",
+      "Confirmed OK. Nevertheless the null path throws.",
+    ],
+    ["question form", "No confirmed defect?"],
+  ])(
+    "keeps conditional, wrapped-negated, and open-defect findings blocking (%s)",
+    (_label, prose) => {
+      const body = [
+        "## Verdict: REQUEST CHANGES",
+        "",
+        "## Material Findings",
+        "",
+        `### 1. HIGH: Still blocking (${_label})`,
+        prose,
+      ].join("\n");
+
+      const result = normalizeDeepSeekReviewer({
+        headSha,
+        reviews: [
+          {
+            ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+            body,
+            bodyDigest: `tightened-negative-${_label}`,
+          },
+        ],
+      });
+
+      expect(result.findings).toHaveLength(1);
+      expect(result.findings[0]?.isBlocking).toBe(true);
+      expect(result.findings[0]?.isResolved).toBe(false);
+    },
+  );
+
+  it("retains multiline inline code-span context opened on a bullet title", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- **HIGH**: Crashes for `payload",
+      "  not a defect",
+      "  ` input still crashes.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: "bullet-title-multiline-code-span",
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(true);
+    expect(result.findings[0]?.isResolved).toBe(false);
+  });
+
+  it("keeps top-level bullet sibling findings isolated after an unclosed fenced code block", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- **HIGH**: Parent bullet with unclosed fence",
+      "    ```ts",
+      "    not a defect",
+      "- **HIGH**: Sibling genuinely blocking",
+      "  Missing validation on boundary.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeNestedBulletReview("REQUEST CHANGES"),
+          body,
+          bodyDigest: "top-level-bullet-unclosed-fence",
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(2);
+    expect(
+      result.findings.map((finding) => [finding.severity, finding.isBlocking, finding.isResolved]),
+    ).toEqual([
+      ["HIGH", true, false],
+      ["HIGH", true, false],
+    ]);
+  });
 });
