@@ -69,20 +69,26 @@ check APIs atomic.
 
 The resolver skips ineligible events before they can contend for a publication
 slot. `resolve-head` checks out the trusted default branch, verifies that
-checkout, builds the standalone `dist/action.js` bundle, and uploads it with
-its SHA-256 digest outside the `merge-verdict-publisher-<head SHA>` lock. The
-serialized `evaluate` job downloads the artifact, verifies the digest, and runs
-the prebuilt action so the publication lock is held only for verification and
-publishing. Merge queue evaluation remains deferred.
+checkout, builds the standalone `dist/action.js` bundle, records the default
+branch commit SHA (`base_sha`), bundle SHA-256 digest, and attempt-scoped
+artifact name, and uploads the bundle with 30-day retention outside the
+`merge-verdict-publisher-<head SHA>` lock. The serialized `evaluate` job
+downloads the attempt-scoped artifact, verifies both the exact default-branch
+`HEAD` SHA and the bundle SHA-256 digest (failing closed if the default branch
+advances mid-run), and runs the prebuilt action so the publication lock is held
+only for verification and publishing. Merge queue evaluation remains deferred.
 
 Because GitHub Actions retains at most one active job and one pending job per
 concurrency group, bursts of `pull_request_review` or
 `pull_request_review_comment` webhooks can still evict queued `runner / merge-verdict`
 jobs as `cancelled` on the PR head commit, causing GitHub to display `UNSTABLE`
 even when `merge-verdict` passes. Re-running a cancelled `pull_request_review`
-job clears that status on an existing PR, while routing review events through a
-debounced `workflow_dispatch` webhook relay keeps `runner / merge-verdict` job
-checks off PR commits altogether.
+job clears that status on an existing PR (within the 30-day artifact retention
+window). Note that the repository's existing webhook relay
+(`src/bridge/worker.ts`) handles `pull_request_review_thread` events only;
+extending a debounced `workflow_dispatch` relay to also forward
+`pull_request_review` and `pull_request_review_comment` events would keep
+`runner / merge-verdict` job checks off PR commits altogether.
 
 ### 2.2. Self-Triggering Loop Prevention
 

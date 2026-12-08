@@ -35,6 +35,8 @@ jobs:
     outputs:
       sha: ${{ steps.head.outputs.sha }}
       error: ${{ steps.head.outputs.error }}
+      base_sha: ${{ steps.bundle-digest.outputs.base_sha }}
+      artifact_name: ${{ steps.bundle-digest.outputs.artifact_name }}
       bundle_sha256: ${{ steps.bundle-digest.outputs.sha256 }}
     # Filter self-bots (merge-verdict, github-actions, dependabot) at the workflow gate.
     # Configured third-party bot reviews (e.g. CodeRabbit, PR-Agent, DeepSeek) evaluate via ALLOWED_REVIEWER_BOTS in the engine.
@@ -169,15 +171,16 @@ jobs:
 
       - id: bundle-digest
         name: Compute action bundle digest
-        run: printf 'sha256=%s\n' "$(sha256sum dist/action.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        run: 'set -euo pipefail; printf "sha256=%s\nbase_sha=%s\nartifact_name=merge-verdict-bundle-%s\n" "$(sha256sum dist/action.js | cut -d" " -f1)" "$(git rev-parse HEAD)" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"'
 
       - name: Upload action bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: merge-verdict-bundle
+          name: ${{ steps.bundle-digest.outputs.artifact_name }}
           path: dist/action.js
           if-no-files-found: error
-          retention-days: 1
+          overwrite: true
+          retention-days: 30
 
   evaluate:
     name: runner / merge-verdict
@@ -208,13 +211,14 @@ jobs:
       - name: Download action bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: merge-verdict-bundle
+          name: ${{ needs.resolve-head.outputs.artifact_name }}
           path: dist
 
       - name: Verify action bundle digest
         env:
           BUNDLE_SHA256: ${{ needs.resolve-head.outputs.bundle_sha256 }}
-        run: '[[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] && printf "%s  dist/action.js\n" "$BUNDLE_SHA256" | sha256sum -c -'
+          BUNDLE_BASE_SHA: ${{ needs.resolve-head.outputs.base_sha }}
+        run: 'set -euo pipefail; [[ "$BUNDLE_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$(git rev-parse HEAD)" == "$BUNDLE_BASE_SHA" ]] && [[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] && printf "%s  dist/action.js\n" "$BUNDLE_SHA256" | sha256sum -c -'
 
       - name: Run Merge Verdict
         id: merge-verdict

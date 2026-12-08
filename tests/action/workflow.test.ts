@@ -687,6 +687,8 @@ describe("automatic verdict workflow routing", () => {
     expect(resolveHead?.outputs).toEqual({
       sha: ["$", "{{ steps.head.outputs.sha }}"].join(""),
       error: ["$", "{{ steps.head.outputs.error }}"].join(""),
+      base_sha: ["$", "{{ steps.bundle-digest.outputs.base_sha }}"].join(""),
+      artifact_name: ["$", "{{ steps.bundle-digest.outputs.artifact_name }}"].join(""),
       bundle_sha256: ["$", "{{ steps.bundle-digest.outputs.sha256 }}"].join(""),
     });
 
@@ -892,6 +894,12 @@ describe("automatic verdict workflow routing", () => {
       contents: "read",
       "pull-requests": "read",
     });
+    expect(resolveHead?.outputs?.base_sha).toBe(
+      ["$", "{{ steps.bundle-digest.outputs.base_sha }}"].join(""),
+    );
+    expect(resolveHead?.outputs?.artifact_name).toBe(
+      ["$", "{{ steps.bundle-digest.outputs.artifact_name }}"].join(""),
+    );
     expect(resolveHead?.outputs?.bundle_sha256).toBe(
       ["$", "{{ steps.bundle-digest.outputs.sha256 }}"].join(""),
     );
@@ -917,12 +925,19 @@ describe("automatic verdict workflow routing", () => {
     expect(installIndex).toBeGreaterThan(resolveAssertIndex);
     expect(buildIndex).toBeGreaterThan(installIndex);
     expect(digestIndex).toBeGreaterThan(buildIndex);
+    const digestRun = resolveSteps[digestIndex]?.run ?? "";
+    expect(digestRun).toContain("sha256sum dist/action.js");
+    expect(digestRun).toContain("git rev-parse HEAD");
+    expect(digestRun).toContain("sha256=%s");
+    expect(digestRun).toContain("base_sha=%s");
+    expect(digestRun).toContain("artifact_name=merge-verdict-bundle-%s");
     expect(uploadIndex).toBeGreaterThan(digestIndex);
     expect(resolveSteps[uploadIndex]?.with).toMatchObject({
-      name: "merge-verdict-bundle",
+      name: ["$", "{{ steps.bundle-digest.outputs.artifact_name }}"].join(""),
       path: "dist/action.js",
       "if-no-files-found": "error",
-      "retention-days": 1,
+      overwrite: true,
+      "retention-days": 30,
     });
 
     const evaluateSteps = workflow.jobs?.evaluate?.steps ?? [];
@@ -943,13 +958,19 @@ describe("automatic verdict workflow routing", () => {
 
     expect(downloadIndex).toBeGreaterThan(-1);
     expect(evaluateSteps[downloadIndex]?.with).toMatchObject({
-      name: "merge-verdict-bundle",
+      name: ["$", "{{ needs.resolve-head.outputs.artifact_name }}"].join(""),
       path: "dist",
     });
     expect(verifyIndex).toBeGreaterThan(downloadIndex);
     expect(evaluateSteps[verifyIndex]?.env?.BUNDLE_SHA256).toBe(
       ["$", "{{ needs.resolve-head.outputs.bundle_sha256 }}"].join(""),
     );
+    expect(evaluateSteps[verifyIndex]?.env?.BUNDLE_BASE_SHA).toBe(
+      ["$", "{{ needs.resolve-head.outputs.base_sha }}"].join(""),
+    );
+    const verifyRun = evaluateSteps[verifyIndex]?.run ?? "";
+    expect(verifyRun).toContain("set -euo pipefail");
+    expect(verifyRun).toContain('git rev-parse HEAD)" == "$BUNDLE_BASE_SHA"');
     expect(runActionIndex).toBeGreaterThan(verifyIndex);
 
     for (const step of [...resolveSteps, ...evaluateSteps]) {
