@@ -55,3 +55,96 @@ requirements above.
 ## Lifecycle limits
 
 Strategies are stateless. They do not serialize concurrent invocations, persist ownership, request retries, invalidate checks, resolve risk tiers, or revalidate the full review digest. A new blocking finding on an unchanged SHA still requires the bridge and publisher invalidation lifecycle. A head change after submission can leave an old-SHA review behind; the result is `failed` and the integration must perform owned-review cleanup. Use the factory for lifecycle dismissal; the strategy functions also suppress emission unless PASS and explicit eligibility are supplied.
+
+---
+
+## End-to-End Automated PR Approval Setup Guide
+
+Follow this setup to move from status-check-only gating (`providers: [none]`) to automated pull request `APPROVE` reviews managed by Merge Verdict.
+
+> Note: Runtime dispatch from `src/action/index.ts` is tracked in [#307](https://github.com/gordonpn/merge-verdict/issues/307). Do not enable `github_app` or `github_copilot` in `.github/merge-verdict.yml` until that runtime integration is merged on `main`.
+
+### 1. Create and Install a Dedicated `merge-verdict` GitHub App
+
+Create a GitHub App owned by your user or organization so automated approvals come from `merge-verdict[bot]` rather than the built-in Actions bot:
+
+- **Permissions:**
+  - Pull requests: **Read and write** (submit `APPROVE` reviews and dismiss stale owned approvals)
+  - Checks: **Read and write** (publish the authoritative `merge-verdict` check run)
+  - Contents: **Read-only** (load `.github/merge-verdict.yml` from the protected base branch)
+  - Actions: **Read-only** (resolve `workflow_run` PR associations and verify producer artifacts)
+- **Authentication secrets:** Store the App ID (`MERGE_VERDICT_APP_ID` repository variable or secret) and private key (`MERGE_VERDICT_APP_PRIVATE_KEY` secret) in repository Actions settings. Install the App on the target repositories.
+
+### 2. Mint an Installation Token in `.github/workflows/merge-verdict.yml`
+
+Mint a short-lived installation token during the `evaluate` job using a full-SHA-pinned token action (`actions/create-github-app-token`) and pass it to the Action as `approval-token`:
+
+```yaml
+- name: Generate Merge Verdict App token
+  id: app-token
+  uses: actions/create-github-app-token@<full-40-char-sha> # pin immutable release SHA
+  with:
+    app-id: ${{ vars.MERGE_VERDICT_APP_ID }}
+    private-key: ${{ secrets.MERGE_VERDICT_APP_PRIVATE_KEY }}
+
+- name: Run Merge Verdict
+  uses: ./
+  env:
+    MERGE_VERDICT_LOCKED_HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+  with:
+    github-token: ${{ secrets.GITHUB_TOKEN }}
+    approval-token: ${{ steps.app-token.outputs.token }}
+```
+
+Run `just check-action-pins` after updating any workflow file so every external `uses:` pin stays verified at a 40-character commit SHA.
+
+### 3. Security Warning: Avoid Plain `GITHUB_TOKEN` for Approvals
+
+Do **not** rely on the default `GITHUB_TOKEN` (`github-actions[bot]`) to submit formal PR approvals:
+
+- GitHub repositories with default Actions settings forbid `GITHUB_TOKEN` from approving pull requests (`Can GitHub Actions create and approve pull requests`), returning HTTP 422.
+- Even when repository settings permit it, `github-actions[bot]` shares an identity with unrelated CI workflows, so Merge Verdict cannot distinguish its own managed approvals from other automation (`isOwnedReview` refuses dismissal when a dedicated installation token is absent).
+- Using a separate `approval-token` from a dedicated `merge-verdict` App isolates review authority (`merge-verdict[bot]`) and keeps branch protection rules auditably separated.
+
+### 4. Configure `.github/merge-verdict.yml` Risk Tiers and Providers
+
+Configure `approval` in `.github/merge-verdict.yml` on your protected base branch (`strictest-matching-tier-wins`):
+
+```yaml
+approval:
+  required_check: merge-verdict
+  providers:
+    - github_app
+  require_verified_commit: true
+
+  risk:
+    low:
+      paths:
+        - "docs/**"
+        - "**/*.md"
+      automated_approval: allowed
+      require_human_review: false
+      effort: lite
+
+    high:
+      paths:
+        - ".github/workflows/**"
+        - "src/**"
+        - "scripts/**"
+      automated_approval: additional_review
+      require_human_review: true
+      effort: max
+```
+
+- Automated approval is eligible (`pathEligible: true`) only when the strictest matched tier (or baseline default) has `automated_approval: allowed` and `require_human_review: false`.
+- Setting `automated_approval: disallowed` or `automated_approval: additional_review` or `require_human_review: true` disables auto-approval and dismisses any prior owned `merge-verdict[bot]` approval.
+
+### 5. Provider Comparison and Branch Protection Recognition
+
+| Provider         | Reviewer Identity                    | Requirement                                                            | Branch Protection / Ruleset Notes                                                                                                                                                                                                     |
+| :--------------- | :----------------------------------- | :--------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `github_app`     | `merge-verdict[bot]`                 | Dedicated App installation token (`Pull requests: write`)              | Counts as 1 approving review only if repository rules allow GitHub App approvals toward required reviewer counts; CODEOWNERS still requires listed owners. Enable "Dismiss stale pull request approvals when new commits are pushed". |
+| `github_copilot` | `copilot-pull-request-reviewer[bot]` | Existing Copilot `APPROVED` review or deployment-supplied request hook | Copilot reviews vary by repository plan/quota; counts toward approving reviews only if rulesets recognize that bot account and commit SHA.                                                                                            |
+| `none`           | None (status check only)             | Built-in `GITHUB_TOKEN` (`Checks: write`)                              | Recommended default. Branch protection gates merges solely via the required `merge-verdict` status check, while humans supply required peer approvals.                                                                                |
+
+Because GitHub branch protection and ruleset settings control whether bot approvals satisfy required-review counts (or CODEOWNERS), keep `merge-verdict` configured as a **required status check** regardless of which approval provider is active. See [ADR 0002](adr/0002-authoritative-status-check-vs-pr-approval.md) and [Verification Policy](verification-policy.md).

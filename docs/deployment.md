@@ -48,20 +48,22 @@ The system requires zero external databases, zero persistent background servers,
 
 ## 2. Component Readiness Matrix
 
-| Component                         | Status      | Location                                                           | Notes                                                                                             |
-| :-------------------------------- | :---------- | :----------------------------------------------------------------- | :------------------------------------------------------------------------------------------------ |
-| **Tooling & Task Runner**         | Complete    | `Justfile`, `package.json`                                         | Strict TypeScript, Biome linter, Vitest test suite.                                               |
-| **Domain Models**                 | Complete    | `src/models/`                                                      | Schemas for findings, reviewer records, check runs, snapshots, state fingerprints.                |
-| **PR Data Collector**             | Complete    | `src/collector/`                                                   | Octokit REST and GraphQL pagination, protected base policy retrieval, error classification.       |
-| **Policy Configuration**          | Complete    | `src/config/`, `src/models/config.ts`                              | Zod schema validating `.github/merge-verdict.yml` with strict typing and defaults.                |
-| **Reviewer Normalizers**          | Complete    | `src/normalizers/`                                                 | Adapters for CodeRabbit, Sourcery, Codex, Copilot, and generic CI checks.                         |
-| **Policy Evaluator & Risk Tiers** | Complete    | `src/policy/`                                                      | 8-condition decision engine and path risk-tier resolver.                                          |
-| **Checks Report Formatter**       | Complete    | `src/publisher/checks-formatter.ts`                                | Pure Markdown report builder and verdict-to-Checks-API conclusion mapper.                         |
-| **Approval Provider Strategies**  | Complete    | `src/publisher/approval-provider.ts`                               | Pluggable approval strategies (`github_copilot`, `github_app`, `none`).                           |
-| **Standalone Bundler**            | Complete    | `tsup.config.ts`, `scripts/`                                       | Standalone bundler (`tsup`) and GraphQL inlining generating `dist/index.js`.                      |
-| **Checks API Publisher**          | In Progress | `src/publisher/checks-api.ts`                                      | GitHub Checks API check-run publisher and fast invalidation path (#14).                           |
-| **Action Entry Point**            | In Progress | `src/action/`, `action.yml`                                        | GitHub Action runtime orchestrator wiring collector, normalizers, evaluator, and publisher (#13). |
-| **Dogfood Workflow & Policy**     | Pending     | `.github/workflows/merge-verdict.yml`, `.github/merge-verdict.yml` | Initial advisory workflow and repository verification policy (#73).                               |
+| Component                           | Status   | Location                                                           | Notes                                                                                                |
+| :---------------------------------- | :------- | :----------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------- |
+| **Tooling & Task Runner**           | Complete | `Justfile`, `package.json`                                         | Strict TypeScript, Biome linter, Vitest test suite.                                                  |
+| **Domain Models**                   | Complete | `src/models/`                                                      | Schemas for findings, reviewer records, check runs, snapshots, state fingerprints.                   |
+| **PR Data Collector**               | Complete | `src/collector/`                                                   | Octokit REST and GraphQL pagination, protected base policy retrieval, error classification.          |
+| **Policy Configuration**            | Complete | `src/config/`, `src/models/config.ts`                              | Zod schema validating `.github/merge-verdict.yml` with strict typing and defaults.                   |
+| **Reviewer Normalizers**            | Complete | `src/normalizers/`                                                 | Adapters for CodeRabbit, Sourcery, Codex, Copilot, and generic CI checks.                            |
+| **Policy Evaluator & Risk Tiers**   | Complete | `src/policy/`                                                      | 8-condition decision engine and path risk-tier resolver.                                             |
+| **Checks Report Formatter**         | Complete | `src/publisher/checks-formatter.ts`                                | Pure Markdown report builder and verdict-to-Checks-API conclusion mapper.                            |
+| **Approval Provider Strategies**    | Complete | `src/publisher/approval-provider.ts`                               | Pluggable approval strategies (`github_copilot`, `github_app`, `none`).                              |
+| **Standalone Bundler**              | Complete | `tsup.config.ts`, `scripts/`                                       | Standalone bundler (`tsup`) and GraphQL inlining generating `dist/index.js`.                         |
+| **Checks API Publisher**            | Complete | `src/publisher/checks-api.ts`                                      | GitHub Checks API check-run publisher, stale invalidation, and owner precedence.                     |
+| **Action Entry Point**              | Complete | `src/action/`, `action.yml`                                        | GitHub Action runtime orchestrator wiring collector, normalizers, evaluator, and publisher.          |
+| **Dogfood Workflow & Policy**       | Complete | `.github/workflows/merge-verdict.yml`, `.github/merge-verdict.yml` | Active repository verification workflow with serialized `resolve-head` and `evaluate` jobs.          |
+| **Maintainer Waivers**              | Complete | `src/policy/waivers.ts`                                            | Head-SHA-pinned `/merge-verdict waive` parser excluding code fences, quotes, and HTML comments.      |
+| **Standalone Bundle (`action.js`)** | Complete | `tsup.config.ts`, `scripts/check-build.mjs`                        | Builds self-contained `dist/index.js` and `dist/action.js` bundles tested via `pnpm run test:build`. |
 
 ---
 
