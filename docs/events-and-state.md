@@ -68,8 +68,21 @@ sibling PR verdicts, coordinate external writers, or make GitHub's event and
 check APIs atomic.
 
 The resolver skips ineligible events before they can contend for a publication
-slot. The evaluator checks out the trusted default branch and verifies that
-checkout before it builds the action. Merge queue evaluation remains deferred.
+slot. `resolve-head` checks out the trusted default branch, verifies that
+checkout, builds the standalone `dist/action.js` bundle, and uploads it with
+its SHA-256 digest outside the `merge-verdict-publisher-<head SHA>` lock. The
+serialized `evaluate` job downloads the artifact, verifies the digest, and runs
+the prebuilt action so the publication lock is held only for verification and
+publishing. Merge queue evaluation remains deferred.
+
+Because GitHub Actions retains at most one active job and one pending job per
+concurrency group, bursts of `pull_request_review` or
+`pull_request_review_comment` webhooks can still evict queued `runner / merge-verdict`
+jobs as `cancelled` on the PR head commit, causing GitHub to display `UNSTABLE`
+even when `merge-verdict` passes. Re-running a cancelled `pull_request_review`
+job clears that status on an existing PR, while routing review events through a
+debounced `workflow_dispatch` webhook relay keeps `runner / merge-verdict` job
+checks off PR commits altogether.
 
 ### 2.2. Self-Triggering Loop Prevention
 

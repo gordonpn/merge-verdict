@@ -687,6 +687,7 @@ describe("automatic verdict workflow routing", () => {
     expect(resolveHead?.outputs).toEqual({
       sha: ["$", "{{ steps.head.outputs.sha }}"].join(""),
       error: ["$", "{{ steps.head.outputs.error }}"].join(""),
+      bundle_sha256: ["$", "{{ steps.bundle-digest.outputs.sha256 }}"].join(""),
     });
 
     const resolveIf = resolveHead?.if ?? "";
@@ -853,6 +854,108 @@ describe("automatic verdict workflow routing", () => {
       expect(existsSync(validShaRun.summaryPath)).toBe(false);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("builds and digests dist/action.js in resolve-head outside the evaluate lock", () => {
+    const rawWorkflow = readFileSync(`${workflowDirectory}/merge-verdict.yml`, "utf8");
+    const workflow = parse(rawWorkflow) as {
+      jobs?: {
+        "resolve-head"?: {
+          permissions?: Record<string, string>;
+          outputs?: Record<string, string>;
+          steps?: Array<{
+            id?: string;
+            name?: string;
+            uses?: string;
+            run?: string;
+            env?: Record<string, string>;
+            with?: Record<string, unknown>;
+          }>;
+        };
+        evaluate?: {
+          steps?: Array<{
+            id?: string;
+            name?: string;
+            uses?: string;
+            run?: string;
+            env?: Record<string, string>;
+            with?: Record<string, unknown>;
+          }>;
+        };
+      };
+    };
+
+    const resolveHead = workflow.jobs?.["resolve-head"];
+    const resolveSteps = resolveHead?.steps ?? [];
+    expect(resolveHead?.permissions).toEqual({
+      contents: "read",
+      "pull-requests": "read",
+    });
+    expect(resolveHead?.outputs?.bundle_sha256).toBe(
+      ["$", "{{ steps.bundle-digest.outputs.sha256 }}"].join(""),
+    );
+    expect(resolveSteps[0]?.id).toBe("head");
+
+    const resolveCheckoutIndex = resolveSteps.findIndex((step) =>
+      step.uses?.startsWith("actions/checkout"),
+    );
+    const resolveAssertIndex = resolveSteps.findIndex(
+      (step) => step.name === "Assert trusted default branch checkout",
+    );
+    const installIndex = resolveSteps.findIndex((step) =>
+      step.run?.includes("pnpm install --frozen-lockfile"),
+    );
+    const buildIndex = resolveSteps.findIndex((step) => step.run?.includes("pnpm run build"));
+    const digestIndex = resolveSteps.findIndex((step) => step.id === "bundle-digest");
+    const uploadIndex = resolveSteps.findIndex((step) =>
+      step.uses?.startsWith("actions/upload-artifact"),
+    );
+
+    expect(resolveCheckoutIndex).toBeGreaterThan(0);
+    expect(resolveAssertIndex).toBe(resolveCheckoutIndex + 1);
+    expect(installIndex).toBeGreaterThan(resolveAssertIndex);
+    expect(buildIndex).toBeGreaterThan(installIndex);
+    expect(digestIndex).toBeGreaterThan(buildIndex);
+    expect(uploadIndex).toBeGreaterThan(digestIndex);
+    expect(resolveSteps[uploadIndex]?.with).toMatchObject({
+      name: "merge-verdict-bundle",
+      path: "dist/action.js",
+      "if-no-files-found": "error",
+      "retention-days": 1,
+    });
+
+    const evaluateSteps = workflow.jobs?.evaluate?.steps ?? [];
+    expect(
+      evaluateSteps.some(
+        (step) =>
+          step.run?.includes("pnpm install") ||
+          step.run?.includes("pnpm run build") ||
+          step.uses?.startsWith("pnpm/action-setup"),
+      ),
+    ).toBe(false);
+
+    const downloadIndex = evaluateSteps.findIndex((step) =>
+      step.uses?.startsWith("actions/download-artifact"),
+    );
+    const verifyIndex = evaluateSteps.findIndex((step) => step.run?.includes("sha256sum -c -"));
+    const runActionIndex = evaluateSteps.findIndex((step) => step.uses === "./");
+
+    expect(downloadIndex).toBeGreaterThan(-1);
+    expect(evaluateSteps[downloadIndex]?.with).toMatchObject({
+      name: "merge-verdict-bundle",
+      path: "dist",
+    });
+    expect(verifyIndex).toBeGreaterThan(downloadIndex);
+    expect(evaluateSteps[verifyIndex]?.env?.BUNDLE_SHA256).toBe(
+      ["$", "{{ needs.resolve-head.outputs.bundle_sha256 }}"].join(""),
+    );
+    expect(runActionIndex).toBeGreaterThan(verifyIndex);
+
+    for (const step of [...resolveSteps, ...evaluateSteps]) {
+      if (step.uses && !step.uses.startsWith("./")) {
+        expect(step.uses).toMatch(/@[a-f0-9]{40}(?:\s+#.*)?$/i);
+      }
     }
   });
 });
