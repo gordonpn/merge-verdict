@@ -2,7 +2,7 @@
 
 Onboard a repository to Merge Verdict with two files: a base-branch policy file (`.github/merge-verdict.yml`) and a caller workflow (`.github/workflows/merge-verdict.yml`). Start in advisory mode, verify that the `merge-verdict` check run turns green, and then require `merge-verdict` in branch protection or repository rulesets.
 
-> Note: This guide references the `reusable-merge-verdict.yml` caller workflow tracked in [#315](https://github.com/gordonpn/merge-verdict/issues/315) and tagged prebuilt releases tracked in [#314](https://github.com/gordonpn/merge-verdict/issues/314). The `allowed-workflows` action input from [#313](https://github.com/gordonpn/merge-verdict/issues/313) is already available in `action.yml`.
+> Note: Direct action workflows using `gordonpn/merge-verdict@<commit-sha>` work with `action.yml` today (including `allowed-workflows` from [#313](https://github.com/gordonpn/merge-verdict/issues/313)). The simplified reusable caller workflow (`reusable-merge-verdict.yml`, tracked in [#315](https://github.com/gordonpn/merge-verdict/issues/315)) and tagged `vX.Y.Z` prebuilt releases (tracked in [#314](https://github.com/gordonpn/merge-verdict/issues/314)) are tracked as companion deliverables; use Option B below until those PRs land on `main`.
 
 ## Step 1: Add `.github/merge-verdict.yml`
 
@@ -14,9 +14,10 @@ required_checks:
   - "lint"
   - "CodeQL"
 
+# List only the automated reviewers enabled in your repository; any missing
+# reviewer leaves the merge-verdict check in PENDING.
 required_reviewers:
   - coderabbitai
-  - sourcery-ai
 
 allow_advisory_exemptions: true
 rate_limit_timeout_minutes: 30
@@ -25,9 +26,12 @@ verification:
   require_current_head_sha: true
   require_resolved_threads: true
   require_successful_ci: true
-  require_code_evidence: true
+  # Keep false for standalone GitHub Action usage unless a custom runtime
+  # integration supplies codeEvidenceSatisfied; otherwise checks stay PENDING.
+  require_code_evidence: false
 
-# Optional approval defaults (keep providers: [none] during advisory rollout).
+# Advisory rollout default. Once verified, configure github_copilot or github_app
+# for mandatory endorsement (reserving none for human-review-only risk tiers).
 approval:
   required_check: merge-verdict
   providers:
@@ -35,11 +39,13 @@ approval:
   require_verified_commit: true
 ```
 
-Common `required_reviewers` IDs: `coderabbitai`, `sourcery-ai`, `chatgpt-codex-connector`, `copilot`, `deepseek-review`, and `pr-agent`. Adjust `required_checks` to match the exact check run names reported on your pull requests. See [Verification Policy](verification-policy.md) for all configuration options, fallback reviewer groups, and path risk tiers.
+Common `required_reviewers` IDs: `coderabbitai`, `sourcery-ai`, `chatgpt-codex-connector`, `copilot`, `deepseek-review`, and `pr-agent`. Include only reviewers that actually run on your PRs, and adjust `required_checks` to match the exact check run names reported on your pull requests. See [Verification Policy](verification-policy.md) for all configuration options, fallback reviewer groups, and path risk tiers.
 
 ## Step 2: Add `.github/workflows/merge-verdict.yml`
 
-Create `.github/workflows/merge-verdict.yml` on your default branch to forward PR, review, check, and workflow completion events to `reusable-merge-verdict.yml` ([#315](https://github.com/gordonpn/merge-verdict/issues/315)):
+Create `.github/workflows/merge-verdict.yml` on your default branch so PR commits, reviews, comments, check runs, and CI workflow completions re-evaluate the PR head immediately (invalidating any prior passing verdict when new commits or review feedback arrive).
+
+### Option A: Reusable Workflow Caller (recommended once `#314` / `#315` are released)
 
 ```yaml
 name: merge-verdict
@@ -51,6 +57,8 @@ on:
         description: "Pull request number to evaluate"
         required: true
         type: string
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
     types: [submitted, edited, dismissed]
   pull_request_review_comment:
@@ -68,39 +76,89 @@ permissions:
   contents: read
   pull-requests: read
   checks: write
+  statuses: read
+  issues: read
   actions: read
 
 jobs:
   merge-verdict:
-    # Pin to a tagged release commit SHA once prebuilt releases (#314) are published.
+    # Replace <release-sha> with the 40-char commit SHA of an available release tag (#314).
     uses: gordonpn/merge-verdict/.github/workflows/reusable-merge-verdict.yml@<release-sha>
     with:
       allowed_workflows: "CI,CodeQL"
       config_path: ".github/merge-verdict.yml"
       fail_fast: false
-      pull_request_number: ${{ inputs.pull_request_number }}
+      pull_request_number: ${{ (github.event_name == 'workflow_dispatch' && inputs.pull_request_number) || '' }}
 ```
 
-- **Release pinning**: Replace `<release-sha>` with the full 40-character commit SHA of a tagged `vX.Y.Z` release ([#314](https://github.com/gordonpn/merge-verdict/issues/314)) so runner execution stays immutable and uses the prebuilt `dist/action.js` bundle.
-- **Permissions**: Use `pull-requests: read` while `approval.providers` is `none`. Grant `pull-requests: write` only when enabling automated `APPROVE` reviews (`github_copilot` or `github_app`). Keep `actions: read` for `workflow_run` resolution and PR-Agent provenance verification.
-- **Direct action usage (`allowed-workflows`)**: If you invoke the composite action directly instead of `reusable-merge-verdict.yml`, pass the comma- or newline-separated `allowed-workflows` input (delivered in [#313](https://github.com/gordonpn/merge-verdict/issues/313)) alongside `github-token`, `config-path`, `fail-fast`, and `pull-request-number`:
+### Option B: Direct Action Caller (available immediately on `main`)
+
+If you are onboarding before `reusable-merge-verdict.yml` (#315) and prebuilt release tags (#314) are published, run the composite action directly from a pinned commit SHA (replace `<commit-sha>` with a verified 40-character commit SHA from `main`):
 
 ```yaml
-- name: Run Merge Verdict
-  uses: gordonpn/merge-verdict@<release-sha>
-  with:
-    github-token: ${{ secrets.GITHUB_TOKEN }}
-    config-path: .github/merge-verdict.yml
-    fail-fast: false
-    pull-request-number: ${{ inputs.pull_request_number }}
-    allowed-workflows: "CI,CodeQL"
+name: merge-verdict
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: "Pull request number to evaluate"
+        required: true
+        type: string
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+  issue_comment:
+    types: [created, edited, deleted]
+  check_run:
+    types: [completed]
+  workflow_run:
+    workflows: ["CI", "CodeQL"]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+  statuses: read
+  issues: read
+  actions: read
+
+jobs:
+  merge-verdict:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out runtime at pinned commit
+        uses: actions/checkout@<actions-checkout-sha>
+        with:
+          repository: gordonpn/merge-verdict
+          ref: <commit-sha>
+          path: .merge-verdict-runtime
+
+      - name: Run Merge Verdict
+        uses: ./.merge-verdict-runtime
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          config-path: .github/merge-verdict.yml
+          fail-fast: false
+          pull-request-number: ${{ (github.event_name == 'workflow_dispatch' && inputs.pull_request_number) || '' }}
+          allowed-workflows: "CI,CodeQL"
 ```
+
+- **Pinning and `pull_request_number`**: Always pin third-party and Merge Verdict references to a full 40-character commit SHA (`<release-sha>`, `<commit-sha>`, `<actions-checkout-sha>`). Leaving `pull_request_number` empty on non-`workflow_dispatch` events lets `runAction` resolve the PR automatically from the triggering event payload.
+- **Permissions**: Declare least-privilege `GITHUB_TOKEN` permissions (`contents: read`, `pull-requests: read`, `checks: write`, `statuses: read`, `issues: read`, `actions: read`). Grant `pull-requests: write` (or supply a dedicated App token) only when enabling automated `APPROVE` reviews (`github_copilot` or `github_app`). Keep `actions: read` for `workflow_run` resolution and PR-Agent provenance verification.
 
 ## Step 3: Advisory-to-Required Rollout
 
-1. **Run in advisory mode first**: Keep `approval.providers: [none]` and `fail_fast: false`. Merge `.github/merge-verdict.yml` and `.github/workflows/merge-verdict.yml` to your default branch.
-2. **Verify a green `merge-verdict` check run**: Open a test PR (or run **Actions -> merge-verdict -> Run workflow** with `pull_request_number`). Confirm that `merge-verdict` posts a check run on the PR head commit and transitions to `completed` with conclusion `success` once CI checks pass, required reviewers finish on the head SHA, and review threads are resolved.
-3. **Require `merge-verdict` in branch protection or rulesets**: In repository **Settings -> Branches** (or **Rules -> Rulesets**) for your default branch, enable **Require status checks to pass before merging** and add `merge-verdict` as a required check. See [Deployment Guide](deployment.md) and [ADR 0002](adr/0002-authoritative-status-check-vs-pr-approval.md) for details on enabling optional approval providers (`github_copilot` or `github_app`).
+1. **Run in advisory mode first**: Keep `approval.providers: [none]` and `fail_fast: false` during initial onboarding validation. Merge `.github/merge-verdict.yml` and `.github/workflows/merge-verdict.yml` to your default branch.
+2. **Verify a green `merge-verdict` check run**: Open a test PR (or run **Actions -> merge-verdict -> Run workflow** with `pull_request_number`). Confirm that `merge-verdict` posts an in-progress check when commits or reviews arrive and transitions to `completed` with conclusion `success` once CI checks pass, configured reviewers finish on the head SHA, and review threads are resolved.
+3. **Require `merge-verdict`, verify its publisher identity, and require conversation resolution**: In repository **Settings -> Branches** (or **Rules -> Rulesets**) for your default branch:
+   - Enable **Require status checks to pass before merging**, add `merge-verdict` as a required check, and explicitly select/validate the intended source App (GitHub Actions or your dedicated Merge Verdict App) so an unintended same-named check cannot satisfy the gate.
+   - Enable **Require conversation resolution before merging** as an independent platform-level safeguard against evaluation races.
+4. **Enable automated endorsement when ready**: Once advisory checks look right, configure `github_copilot` or `github_app` in `.github/merge-verdict.yml` (`none` is intended only for advisory rollout or explicitly human-reviewed risk tiers). See [Approval Providers](approval-providers.md), [Deployment Guide](deployment.md), and [ADR 0002](adr/0002-authoritative-status-check-vs-pr-approval.md).
 
 ## Troubleshooting
 
