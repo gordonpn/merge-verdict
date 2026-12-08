@@ -1,15 +1,34 @@
 import { z } from "zod";
-import type { GitHubConversationComment } from "../collector/github-collector.js";
+import type {
+  GitHubConversationComment,
+  GitHubReviewThread,
+} from "../collector/github-collector.js";
 import { digestCommentBody, isTrustedPrAgentCheckRun } from "../collector/pr-agent-provenance.js";
 import type { NormalizedFinding } from "../models/finding.js";
 import type { ReviewerExecutionRecord, ReviewerStatus } from "../models/reviewer.js";
 import { canonicalizeCommitSha } from "../models/snapshot.js";
 import type { NormalizerInput, ReviewerNormalizer } from "./types.js";
-import { stripMarkdownPunctuation } from "./utils.js";
+import { resolveThreadLineRange, stripMarkdownPunctuation } from "./utils.js";
 
 const PR_AGENT_LOGINS = new Set(["github-actions", "github-actions[bot]"]);
+const INLINE_PR_AGENT_LOGINS = new Set([
+  "github-actions",
+  "github-actions[bot]",
+  "pr-agent",
+  "pr-agent[bot]",
+]);
 const REVIEW_MARKER = "<!-- pr-agent:review:full -->";
 const STATE_MARKER = "<!-- pr-agent-review-state:v1";
+const INLINE_DEDUP_MARKER = "<!-- pr-agent-dedup:";
+const INLINE_LOCATION_MARKER = "<!-- pr-agent-key-issue-location:";
+const StateFindingSchema = z.object({
+  finding_id: z.string().min(1),
+  body: z.string(),
+  path: z.string().nullish(),
+  line_start: z.number().int().nullish(),
+  line_end: z.number().int().nullish(),
+  state: z.string(),
+});
 const StateSchema = z.object({
   schema_version: z.literal(1),
   last_run: z.object({
@@ -19,15 +38,7 @@ const StateSchema = z.object({
       .transform((sha) => canonicalizeCommitSha(sha)),
     complete: z.boolean(),
   }),
-  findings: z.array(
-    z.object({
-      finding_id: z.string().min(1),
-      body: z.string(),
-      path: z.string().nullish(),
-      line_start: z.number().int().nullish(),
-      state: z.string(),
-    }),
-  ),
+  findings: z.array(StateFindingSchema),
 });
 
 interface StateCommentSpan {
@@ -259,6 +270,158 @@ function analyzeComment(
   return { comment, body, stateSpan, state, sha, fresh };
 }
 
+function isPrAgentAuthor(login: string | null): boolean {
+  return login !== null && PR_AGENT_LOGINS.has(login.trim().toLowerCase());
+}
+
+function isInlinePrAgentAuthor(login: string | null): boolean {
+  return login !== null && INLINE_PR_AGENT_LOGINS.has(login.trim().toLowerCase());
+}
+
+function getRepositoryOwner(repository?: string): string | null {
+  if (!repository) {
+    return null;
+  }
+  const parts = repository.trim().split("/");
+  const owner = parts[0]?.trim().toLowerCase();
+  const repo = parts[1]?.trim();
+  return parts.length === 2 && owner && repo ? owner : null;
+}
+
+function isTrustedResolver(login: string | null, repoOwner: string | null): boolean {
+  return repoOwner !== null && login !== null && login.trim().toLowerCase() === repoOwner;
+}
+
+function normalizeFindingText(text: string): string {
+  return text.replace(/\r\n?/g, "\n").trim();
+}
+
+function hasPrAgentInlineMarker(body: string): boolean {
+  return body.includes(INLINE_DEDUP_MARKER) || body.includes(INLINE_LOCATION_MARKER);
+}
+
+function stripTrailingInlineMarkers(body: string): string {
+  let current = normalizeFindingText(body);
+  while (current.endsWith("-->")) {
+    const markerStart = current.lastIndexOf("<!--");
+    if (markerStart < 0) {
+      break;
+    }
+    const comment = current.slice(markerStart);
+    if (
+      !comment.endsWith("-->") ||
+      comment.slice(0, -3).includes("-->") ||
+      (!comment.startsWith(INLINE_DEDUP_MARKER) && !comment.startsWith(INLINE_LOCATION_MARKER))
+    ) {
+      break;
+    }
+    current = current.slice(0, markerStart).trim();
+  }
+  return current;
+}
+
+interface CandidateInlineThread {
+  readonly thread: GitHubReviewThread;
+  readonly normalizedBody: string;
+  readonly startLine: number | undefined;
+  readonly endLine: number | undefined;
+}
+
+function collectCandidateInlineThreads(
+  reviewThreads: readonly GitHubReviewThread[] | undefined,
+  normalizedHeadSha: string,
+): CandidateInlineThread[] {
+  const result: CandidateInlineThread[] = [];
+  for (const thread of reviewThreads ?? []) {
+    if (thread.isOutdated) {
+      continue;
+    }
+    const firstComment = thread.comments[0];
+    if (
+      !firstComment ||
+      !isInlinePrAgentAuthor(firstComment.authorLogin) ||
+      !hasPrAgentInlineMarker(firstComment.body) ||
+      !firstComment.commitSha ||
+      canonicalizeCommitSha(firstComment.commitSha) !== normalizedHeadSha
+    ) {
+      continue;
+    }
+    const normalizedBody = stripTrailingInlineMarkers(firstComment.body);
+    if (normalizedBody.length === 0) {
+      continue;
+    }
+    const lineRange = resolveThreadLineRange(thread);
+    result.push({
+      thread,
+      normalizedBody,
+      startLine: lineRange.startLineNumber ?? lineRange.lineNumber,
+      endLine: lineRange.lineNumber,
+    });
+  }
+  return result;
+}
+
+function resolveFindingLineRange(
+  finding: z.infer<typeof StateFindingSchema>,
+): { readonly start: number; readonly end: number } | "invalid" | undefined {
+  const start =
+    typeof finding.line_start === "number" && finding.line_start > 0
+      ? finding.line_start
+      : undefined;
+  const end =
+    typeof finding.line_end === "number" && finding.line_end > 0 ? finding.line_end : undefined;
+  if (start !== undefined && end !== undefined) {
+    return start <= end ? { start, end } : "invalid";
+  }
+  if (start !== undefined) {
+    return { start, end: start };
+  }
+  if (end !== undefined) {
+    return { start: end, end };
+  }
+  return undefined;
+}
+
+function findReconciledThread(
+  finding: z.infer<typeof StateFindingSchema>,
+  candidates: readonly CandidateInlineThread[],
+  repoOwner: string | null,
+): GitHubReviewThread | undefined {
+  const normalizedBody = normalizeFindingText(finding.body);
+  if (normalizedBody.length === 0 || candidates.length === 0) {
+    return undefined;
+  }
+  const findingRange = resolveFindingLineRange(finding);
+  if (findingRange === "invalid") {
+    return undefined;
+  }
+
+  const matches = candidates.filter((candidate) => {
+    if (candidate.normalizedBody !== normalizedBody) {
+      return false;
+    }
+    if (finding.path && candidate.thread.path !== finding.path) {
+      return false;
+    }
+    if (findingRange !== undefined) {
+      if (candidate.startLine === undefined || candidate.endLine === undefined) {
+        return false;
+      }
+      return candidate.startLine <= findingRange.end && candidate.endLine >= findingRange.start;
+    }
+    return true;
+  });
+
+  if (matches.length !== 1) {
+    return undefined;
+  }
+  const matched = matches[0]?.thread;
+  if (!matched?.isResolved || !isTrustedResolver(matched.resolvedByLogin, repoOwner)) {
+    return undefined;
+  }
+  return matched;
+}
+
 /**
  * Normalizes PR-Agent comments and workflow checks into a reviewer execution record.
  *
@@ -270,8 +433,7 @@ export function normalizePrAgentReviewer(input: NormalizerInput): ReviewerExecut
   const candidates = (input.conversationComments ?? [])
     .filter(
       (c) =>
-        c.authorLogin !== null &&
-        PR_AGENT_LOGINS.has(c.authorLogin.toLowerCase()) &&
+        isPrAgentAuthor(c.authorLogin) &&
         (c.body?.includes(REVIEW_MARKER) || c.body?.includes(STATE_MARKER)),
     )
     .sort((a, b) => commentTime(b) - commentTime(a) || b.id - a.id)
@@ -314,12 +476,19 @@ export function normalizePrAgentReviewer(input: NormalizerInput): ReviewerExecut
     ?.filter((c) => isTrustedPrAgentCheckRun(c))
     .sort((a, b) => b.id - a.id)[0];
 
+  const repoOwner = getRepositoryOwner(input.repository);
+  const candidateThreads = collectCandidateInlineThreads(input.reviewThreads, normalizedHeadSha);
   const findings: NormalizedFinding[] =
     comment && !isStaleComment ? ticketFindings(body, comment.id, stateSpan) : [];
   if (!isStaleComment) {
     for (const finding of state?.findings ?? []) {
       const normalizedState = finding.state.toUpperCase();
-      const resolved = normalizedState === "RESOLVED" || normalizedState === "FIXED";
+      const stateResolved = normalizedState === "RESOLVED" || normalizedState === "FIXED";
+      const matchedThread =
+        stateResolved || !provenCommentTrusted
+          ? undefined
+          : findReconciledThread(finding, candidateThreads, repoOwner);
+      const resolved = stateResolved || matchedThread !== undefined;
       findings.push({
         id: `pr-agent-${finding.finding_id}`,
         reviewerId: "pr-agent",
@@ -332,6 +501,8 @@ export function normalizePrAgentReviewer(input: NormalizerInput): ReviewerExecut
         severity: "MEDIUM",
         isBlocking: !resolved,
         isResolved: resolved,
+        ...(matchedThread ? { threadId: matchedThread.id } : {}),
+        ...(matchedThread?.resolvedByLogin ? { resolvedBy: matchedThread.resolvedByLogin } : {}),
         ...(finding.path ? { filePath: finding.path } : {}),
         ...(finding.line_start && finding.line_start > 0 ? { lineNumber: finding.line_start } : {}),
       });
