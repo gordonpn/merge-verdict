@@ -1,10 +1,18 @@
 name: reusable-merge-verdict
 
+# Reusable caller workflows declare only `on: workflow_call`. Callers must declare
+# their own repository triggers (pull_request, pull_request_review,
+# pull_request_review_comment, issue_comment, check_run, workflow_run,
+# workflow_dispatch) and grant at least:
+#   contents: read, pull-requests: read, checks: write, statuses: read,
+#   issues: read, actions: read
+# because GitHub Actions reusable workflows cannot exceed caller permission ceilings.
+
 on:
   workflow_call:
     inputs:
       allowed_workflows:
-        description: "Optional comma- or newline-separated list of workflow_run names permitted to trigger evaluation"
+        description: "Optional comma- or newline-separated list of caller workflow_run names permitted to trigger evaluation"
         required: false
         type: string
         default: ""
@@ -19,24 +27,25 @@ on:
         type: boolean
         default: false
       pull_request_number:
-        description: "Target pull request number for manual workflow_dispatch runs"
+        description: "Target pull request number forwarded from manual workflow_dispatch runs"
         required: false
         type: string
         default: ""
-      runtime_repository:
-        description: "GitHub repository (owner/repo) hosting the Merge Verdict action runtime"
-        required: false
+      runtime_ref:
+        description: "Immutable 40-character commit SHA of gordonpn/merge-verdict to execute (match the commit SHA pinned in uses:)"
+        required: true
         type: string
-        default: "gordonpn/merge-verdict"
     secrets:
       approval_token:
-        description: "Optional token with pull-requests: write permission for automated PR approval"
+        description: "Optional token with pull-requests: write permission forwarded via INPUT_APPROVAL-TOKEN (activated when #307 lands on main)"
         required: false
 
 permissions:
   contents: read
   pull-requests: read
   checks: write
+  statuses: read
+  issues: read
   actions: read
 
 jobs:
@@ -53,7 +62,7 @@ jobs:
       bundle_sha256: ${{ steps.bundle-digest.outputs.sha256 }}
     # Filter self-bots (merge-verdict, github-actions, dependabot) at the workflow gate.
     # Configured third-party bot reviews evaluate via ALLOWED_REVIEWER_BOTS in the engine.
-    # Consumer workflow_run names pass through to the Action runtime (INPUT_ALLOWED-WORKFLOWS) while excluding self-workflows and fork heads.
+    # Caller workflow_run names pass through to the Action runtime (INPUT_ALLOWED-WORKFLOWS) while excluding self-workflows and fork heads.
     if: |
       (github.event_name == 'workflow_run' || github.event_name == 'check_run' ||
         (github.actor != 'merge-verdict[bot]' &&
@@ -143,7 +152,7 @@ jobs:
             if sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha 2>&1)"; then
               break
             fi
-            if [[ "$delay" == 0 || ! "$sha" =~ \(HTTP\ (429|5[0-9][0-9])\) ]]; then
+            if [[ "$delay" == 0 ]] || ! grep -Eiq 'HTTP (429|5[0-9]{2})|HTTP 403.*(rate limit|abuse)|API rate limit exceeded|secondary rate limit' <<< "$sha"; then
               printf '%s\n' "$sha" >&2
               fail_resolution "Unable to resolve the PR head. Verify PR access or redispatch after GitHub recovers."
             fi
@@ -156,30 +165,19 @@ jobs:
 
       - name: Validate runtime reference
         env:
-          RUNTIME_REPOSITORY: ${{ inputs.runtime_repository }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          RUNTIME_REF: ${{ inputs.runtime_ref }}
         run: |
           set -euo pipefail
-          if [[ ! "$RUNTIME_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "::error::Invalid runtime_repository input."
-            exit 1
-          fi
-          owner="${RUNTIME_REPOSITORY%%/*}"
-          repo="${RUNTIME_REPOSITORY#*/}"
-          if [[ "$owner" == "." || "$owner" == ".." || "$repo" == "." || "$repo" == ".." ]]; then
-            echo "::error::Invalid runtime_repository owner or repository segment."
-            exit 1
-          fi
-          if [[ ! "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Invalid github.workflow_sha."
+          if [[ ! "$RUNTIME_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid runtime_ref input; expected 40-character commit SHA."
             exit 1
           fi
 
       - name: Checkout Merge Verdict runtime
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: ${{ inputs.runtime_repository }}
-          ref: ${{ github.workflow_sha }}
+          repository: gordonpn/merge-verdict
+          ref: ${{ inputs.runtime_ref }}
           path: .merge-verdict-runtime
           persist-credentials: false
 
@@ -219,7 +217,11 @@ jobs:
 
       - id: bundle-digest
         name: Compute action bundle digest
-        run: 'set -euo pipefail; printf "sha256=%s\nartifact_name=merge-verdict-bundle-%s\n" "$(sha256sum .merge-verdict-runtime/dist/action.js | cut -d" " -f1)" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"'
+        run: |
+          set -euo pipefail
+          sha256="$(sha256sum .merge-verdict-runtime/dist/action.js | cut -d" " -f1)"
+          printf 'sha256=%s\nartifact_name=merge-verdict-bundle-%s-%s-%s\n' \
+            "$sha256" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${sha256:0:12}" >> "$GITHUB_OUTPUT"
 
       - name: Upload action bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -235,10 +237,32 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: resolve-head
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: write
+      statuses: read
+      issues: read
+      actions: read
     concurrency:
       group: merge-verdict-publisher-${{ needs.resolve-head.outputs.sha }}
       cancel-in-progress: false
     steps:
+      - name: Mark merge-verdict check in progress
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid resolved head SHA."
+            exit 1
+          fi
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+            -f name=merge-verdict \
+            -f head_sha="$HEAD_SHA" \
+            -f status=in_progress >/dev/null
+
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
