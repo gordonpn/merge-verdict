@@ -62,41 +62,53 @@ Strategies are stateless. They do not serialize concurrent invocations, persist 
 
 Follow this setup to move from status-check-only gating (`providers: [none]`) to automated pull request `APPROVE` reviews managed by Merge Verdict.
 
-> Note: Runtime dispatch from `src/action/index.ts` is tracked in [#307](https://github.com/gordonpn/merge-verdict/issues/307). Do not enable `github_app` or `github_copilot` in `.github/merge-verdict.yml` until that runtime integration is merged on `main`.
+> Note: Runtime dispatch for `approval-token` in `action.yml` and `src/action/index.ts` is tracked in [#307](https://github.com/gordonpn/merge-verdict/issues/307). Until that runtime change lands on `main`, `runAction` only reads `github-token` and does not consume `approval-token`; keep `approval.providers: [none]` and omit `approval-token` until `#307` is merged.
 
 ### 1. Create and Install a Dedicated `merge-verdict` GitHub App
 
 Create a GitHub App owned by your user or organization so automated approvals come from `merge-verdict[bot]` rather than the built-in Actions bot:
 
 - **Permissions:**
-  - Pull requests: **Read and write** (submit `APPROVE` reviews and dismiss stale owned approvals)
-  - Checks: **Read and write** (publish the authoritative `merge-verdict` check run)
+  - Pull requests: **Read and write** (query review threads, submit `APPROVE` reviews, and dismiss stale owned approvals)
+  - Checks: **Read and write** (publish the authoritative `merge-verdict` check run when using the App token for Checks API calls)
+  - Commit statuses: **Read-only** (read external commit status evidence in `GitHubCollector`)
   - Contents: **Read-only** (load `.github/merge-verdict.yml` from the protected base branch)
+  - Issues: **Read-only** (read top-level PR conversation comments in `GitHubCollector`)
   - Actions: **Read-only** (resolve `workflow_run` PR associations and verify producer artifacts)
 - **Authentication secrets:** Store the App ID (`MERGE_VERDICT_APP_ID` repository variable or secret) and private key (`MERGE_VERDICT_APP_PRIVATE_KEY` secret) in repository Actions settings. Install the App on the target repositories.
 
 ### 2. Mint an Installation Token in `.github/workflows/merge-verdict.yml`
 
-Mint a short-lived installation token during the `evaluate` job using a full-SHA-pinned token action (`actions/create-github-app-token`) and pass it to the Action as `approval-token`:
+Mint a short-lived installation token scoped strictly to the current repository during the `evaluate` job using a full-SHA-pinned token action (`actions/create-github-app-token`, replacing `<full-40-char-sha>` before committing). Pass it to `approval-token` (once `#307` is merged) while keeping explicit `checks: write` on the job `GITHUB_TOKEN` (or passing the App token for `github-token` as well if you want the check run published under the App identity):
 
 ```yaml
-- name: Generate Merge Verdict App token
-  id: app-token
-  uses: actions/create-github-app-token@<full-40-char-sha> # pin immutable release SHA
-  with:
-    app-id: ${{ vars.MERGE_VERDICT_APP_ID }}
-    private-key: ${{ secrets.MERGE_VERDICT_APP_PRIVATE_KEY }}
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+  statuses: read
+  issues: read
+  actions: read
 
-- name: Run Merge Verdict
-  uses: ./
-  env:
-    MERGE_VERDICT_LOCKED_HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
-  with:
-    github-token: ${{ secrets.GITHUB_TOKEN }}
-    approval-token: ${{ steps.app-token.outputs.token }}
+steps:
+  - name: Generate Merge Verdict App token
+    id: app-token
+    uses: actions/create-github-app-token@<full-40-char-sha> # replace with a verified 40-char commit SHA
+    with:
+      app-id: ${{ secrets.MERGE_VERDICT_APP_ID || vars.MERGE_VERDICT_APP_ID }}
+      private-key: ${{ secrets.MERGE_VERDICT_APP_PRIVATE_KEY }}
+      repositories: ${{ github.event.repository.name }}
+
+  - name: Run Merge Verdict
+    uses: ./
+    env:
+      MERGE_VERDICT_LOCKED_HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+    with:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+      approval-token: ${{ steps.app-token.outputs.token }}
 ```
 
-Run `just check-action-pins` after updating any workflow file so every external `uses:` pin stays verified at a 40-character commit SHA.
+Run `just check-action-pins` after updating any workflow file so every external `uses:` pin stays verified at a 40-character commit SHA. Note that `github-token` (not `approval-token`) is used by `runAction` for GitHub Checks API publication unless you intentionally supply the App token for both inputs.
 
 ### 3. Security Warning: Avoid Plain `GITHUB_TOKEN` for Approvals
 
@@ -136,8 +148,8 @@ approval:
       effort: max
 ```
 
-- Automated approval is eligible (`pathEligible: true`) only when the strictest matched tier (or baseline default) has `automated_approval: allowed` and `require_human_review: false`.
-- Setting `automated_approval: disallowed` or `automated_approval: additional_review` or `require_human_review: true` disables auto-approval and dismisses any prior owned `merge-verdict[bot]` approval.
+- Automated approval is eligible (`canAutoApprove: true` in `evaluateRiskTier` in `src/policy/risk-tier.ts`) only when the strictest matched tier (or fallback baseline) has `automated_approval: allowed` and `require_human_review: false`.
+- In the current risk-tier evaluator (`src/policy/risk-tier.ts`), setting `automated_approval: disallowed`, `automated_approval: additional_review`, or `require_human_review: true` evaluates `canAutoApprove` to `false`, disabling automated `APPROVE` emission and triggering dismissal of any prior owned `merge-verdict[bot]` approval.
 
 ### 5. Provider Comparison and Branch Protection Recognition
 
