@@ -57,6 +57,8 @@ export const ALLOWED_WORKFLOW_RUN_NAMES = new Set([
   "PR-Agent",
 ]);
 
+const SELF_WORKFLOW_RUN_NAMES = new Set(["merge-verdict", "runner / merge-verdict"]);
+
 /**
  * Known automated reviewer bots permitted to trigger evaluation on pull_request_review events.
  * Stored in lower-case for case-insensitive normalization against review.user.login.
@@ -93,6 +95,8 @@ export interface SelfTriggerContext {
   readonly actor?: string | undefined;
   readonly payload?: Record<string, unknown> | null | undefined;
   readonly requiredCheckName?: string | undefined;
+  readonly allowedWorkflowNames?: ReadonlySet<string> | undefined;
+  readonly currentWorkflowName?: string | undefined;
 }
 
 /**
@@ -205,6 +209,21 @@ export function parseBooleanInput(raw: string | undefined, defaultValue = false)
 }
 
 /**
+ * Parses an optional comma- or newline-separated workflow allowlist input,
+ * falling back to `ALLOWED_WORKFLOW_RUN_NAMES` when unset or blank.
+ */
+export function parseAllowedWorkflowNames(raw: string | undefined): ReadonlySet<string> {
+  if (raw === undefined || raw.trim() === "") {
+    return ALLOWED_WORKFLOW_RUN_NAMES;
+  }
+  const entries = raw
+    .split(/[\r\n,]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return new Set(entries);
+}
+
+/**
  * Writes a single-line or multiline output parameter to the `GITHUB_OUTPUT` file.
  */
 export function writeActionOutput(
@@ -282,6 +301,18 @@ function skipForkReviewEvent(
   return null;
 }
 
+function isSelfWorkflowName(
+  workflowName: string,
+  currentWorkflowName?: string | undefined,
+): boolean {
+  const normalized = workflowName.trim().toLowerCase();
+  if (SELF_WORKFLOW_RUN_NAMES.has(normalized)) {
+    return true;
+  }
+  const normalizedCurrent = currentWorkflowName?.trim().toLowerCase() ?? "";
+  return normalizedCurrent.length > 0 && normalized === normalizedCurrent;
+}
+
 /**
  * Evaluates mandatory loop-prevention guards from `docs/events-and-state.md` Section 2.2.
  */
@@ -338,11 +369,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   if (eventName === "workflow_run") {
     const workflowRun = asRecord(payload?.workflow_run);
     const workflowName = typeof workflowRun?.name === "string" ? workflowRun.name.trim() : "";
-    const normalizedWorkflowName = workflowName.toLowerCase();
-    if (
-      normalizedWorkflowName === "merge-verdict" ||
-      normalizedWorkflowName === "runner / merge-verdict"
-    ) {
+    if (isSelfWorkflowName(workflowName, context.currentWorkflowName)) {
       return {
         skipped: true,
         reason: `Ignored workflow_run event for self workflow "${workflowName}".`,
@@ -360,7 +387,8 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
         reason: `Ignored workflow_run event from untrusted or fork repository "${headRepoFullName}". Producer workflows must originate from "${repoFullName}".`,
       };
     }
-    if (!ALLOWED_WORKFLOW_RUN_NAMES.has(workflowName)) {
+    const allowedWorkflowNames = context.allowedWorkflowNames ?? ALLOWED_WORKFLOW_RUN_NAMES;
+    if (!allowedWorkflowNames.has(workflowName)) {
       return {
         skipped: true,
         reason: `Ignored workflow_run event for "${workflowName}". Actions workflows must be allowlisted.`,
@@ -607,6 +635,8 @@ function parsePositiveSafeInteger(value: unknown): number | null {
 export function extractPullRequestNumber(
   inputPullRequestNumber: string | undefined,
   payload?: Record<string, unknown> | null,
+  allowedWorkflowNames: ReadonlySet<string> = ALLOWED_WORKFLOW_RUN_NAMES,
+  currentWorkflowName?: string,
 ): number | null {
   // Whitespace-only input is absent. Any other spelling is validated as written.
   if (inputPullRequestNumber !== undefined && inputPullRequestNumber.trim() !== "") {
@@ -675,7 +705,10 @@ export function extractPullRequestNumber(
     }
     if (runKey === "workflow_run") {
       const workflowName = typeof runRecord?.name === "string" ? runRecord.name.trim() : "";
-      if (!ALLOWED_WORKFLOW_RUN_NAMES.has(workflowName)) {
+      if (
+        isSelfWorkflowName(workflowName, currentWorkflowName) ||
+        !allowedWorkflowNames.has(workflowName)
+      ) {
         continue;
       }
       const headRepo = getNestedString(runRecord, "head_repository", "full_name");
@@ -904,12 +937,17 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     });
   }
 
+  const allowedWorkflowNames = parseAllowedWorkflowNames(getActionInput("allowed-workflows", env));
+  const currentWorkflowName = env.GITHUB_WORKFLOW?.trim() || undefined;
+
   // Invariant: Unindexed or missing check runs are never synthesized with placeholder records.
   // Downstream policy evaluation verifies observed Checks API state directly.
   const selfTrigger = isSelfTriggeredEvent({
     eventName: env.GITHUB_EVENT_NAME,
     actor: env.GITHUB_ACTOR,
     payload,
+    allowedWorkflowNames,
+    currentWorkflowName,
   });
 
   if (selfTrigger.skipped) {
@@ -944,7 +982,12 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
 
   const repository = parseRepository(env.GITHUB_REPOSITORY, payload);
   const pullRequestNumberInput = readActionInput("pull-request-number", env);
-  const pullRequestNumber = extractPullRequestNumber(pullRequestNumberInput, payload);
+  const pullRequestNumber = extractPullRequestNumber(
+    pullRequestNumberInput,
+    payload,
+    allowedWorkflowNames,
+    currentWorkflowName,
+  );
 
   if (repository === null || pullRequestNumber === null) {
     const missingParts: string[] = [];
