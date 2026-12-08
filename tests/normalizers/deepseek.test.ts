@@ -2216,4 +2216,728 @@ None.`,
     );
     expect(result.findings[1]?.description).toBe("Second real bullet finding after divider");
   });
+
+  it("retains retracted findings as resolved and non-blocking while keeping unretracted siblings blocking", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "### 1. HIGH: Stale waiver path",
+      "Re-reading the group check shows the gate behaves correctly. Not a defect here.",
+      "### 2. MEDIUM: Regex construction style",
+      "The helper has no behavioral issue; dropping this from findings.",
+      "### 3. HIGH: Missing head-SHA check on rate-limit comment",
+      "No test confirms non-head comments are rejected before populating rateLimitedAt.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: "mixed-retracted",
+        },
+      ],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(3);
+    expect(
+      result.findings.map((finding) => [
+        finding.id,
+        finding.severity,
+        finding.isBlocking,
+        finding.isResolved,
+      ]),
+    ).toEqual([
+      ["deepseek_finding_1", "HIGH", false, true],
+      ["deepseek_finding_2", "MEDIUM", false, true],
+      ["deepseek_finding_3", "HIGH", true, false],
+    ]);
+    expect(result.findings.filter((finding) => finding.isBlocking && !finding.isResolved)).toEqual([
+      expect.objectContaining({
+        id: "deepseek_finding_3",
+        title: "HIGH: Missing head-SHA check on rate-limit comment",
+      }),
+    ]);
+    expect(ReviewerExecutionRecordSchema.safeParse(result).success).toBe(true);
+  });
+
+  it.each(["REQUEST CHANGES", "BLOCK"] as const)(
+    "marks all retracted findings resolved under %s without failing optional policy",
+    (rawVerdict) => {
+      const body = [
+        `## Verdict: ${rawVerdict}`,
+        "",
+        "## Material Findings",
+        "",
+        "### 1. HIGH: First withdrawn concern",
+        "Verified against callers: **not a defect**.",
+        "### 2. MEDIUM: Second withdrawn concern",
+        "It matches prior behavior. No regression.",
+      ].join("\n");
+
+      const reviewer = normalizeDeepSeekReviewer({
+        headSha,
+        reviews: [
+          {
+            ...makeSubsectionReview(rawVerdict, "## Unverified Assumptions"),
+            body,
+            bodyDigest: `all-retracted-${rawVerdict}`,
+          },
+        ],
+      });
+
+      expect(reviewer.verdict).toBe("CHANGES_REQUESTED");
+      expect(reviewer.findings).toHaveLength(2);
+      expect(reviewer.findings.map((finding) => [finding.isBlocking, finding.isResolved])).toEqual([
+        [false, true],
+        [false, true],
+      ]);
+      expect(ReviewerExecutionRecordSchema.safeParse(reviewer).success).toBe(true);
+
+      const snapshot = createReviewSnapshot({
+        repository: "owner/repo",
+        pullRequestNumber: 265,
+        headSha,
+        baseSha: "base",
+        isDraft: false,
+        capturedAt: "2026-12-07T04:00:00Z",
+        unresolvedThreadCount: 0,
+        blockingDecisionCount: 0,
+        checkRuns: {},
+        reviewers: { "deepseek-review": reviewer },
+      });
+      const config = { ...createDefaultConfig(), requiredChecks: [], requiredReviewers: [] };
+      const evaluation = evaluatePolicy({
+        snapshot,
+        config,
+        finalSnapshot: { headSha, stateFingerprint: snapshot.stateFingerprint },
+        executionErrors: [],
+        repositoryRules: [],
+        codeEvidenceSatisfied: true,
+      });
+
+      expect(evaluation.verdict).toBe("PASS");
+    },
+  );
+
+  it.each([
+    ["bold not a defect", "Confirmed **not a defect** after tracing callers."],
+    ["italic no confirmed defect", "Actually _no confirmed defect_ here."],
+    ["bold no confirmed bug", "**No confirmed bug in classification.**"],
+    ["no defect remains", "After re-checking bounds, no defect remains."],
+    ["standalone no defect", "Everything checks out: no defect."],
+    ["not defect-worthy", "Stylistic preference only. Not defect-worthy."],
+    ["no regression", "Same semantics as before. No regression."],
+    ["no regression introduced", "No regression was introduced by this change."],
+    ["retract severity", "I retract the MEDIUM severity on closer reading."],
+    ["retract my finding", "I retract my finding."],
+    ["withdrawn finding", "Withdrawn this finding after tracing callers."],
+    ["retract this", "I retract this."],
+    ["downgrade to advisory", "Downgrading to advisory since behavior is intentional."],
+    ["downgraded to advisory", "Downgraded to advisory."],
+    ["advisory not medium", "This is **ADVISORY** not MEDIUM."],
+    ["confirmed ok", "Path guard handles both cases. Confirmed OK."],
+    ["standalone confirmed ok", "Confirmed OK."],
+    ["no issue documenting", "No issue; documenting that the invariant holds."],
+    ["standalone no issue found", "No issue found."],
+    ["standalone no issue here", "No issue here."],
+    ["no change required", "No change required."],
+    ["dropping from findings", "Purely stylistic; dropping this from findings."],
+    ["nested bullet retraction", "  - **Re-check:** __not a defect__; no change required."],
+    ["indented paragraph continuation", "Initial observation on the first line\n    Confirmed OK."],
+    [
+      "negated then genuine regression retraction",
+      "They said not no regression. Confirmed: no regression was introduced here.",
+    ],
+    ["negated then genuine retract this", "Do not retract this. On re-check, retract this."],
+  ])("detects self-retraction phrasing (%s)", (_label, proseLine) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      proseLine.startsWith("  -")
+        ? `- **HIGH**: Nested retraction case\n${proseLine}`
+        : `### 1. HIGH: Withdrawn item\n${proseLine}`,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `retraction-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.isResolved).toBe(true);
+  });
+
+  it.each([
+    ["not a valid hex SHA", "The parser accepts input that is not a valid hex SHA."],
+    ["no issue link", "Validation passes when the PR description has no issue link."],
+    ["references no issue", "The commit message references no issue."],
+    ["does not fix the defect", "The fallback path still does not fix the defect."],
+    ["no regression test", "There is no regression test covering empty payloads."],
+    ["not a regression test", "This assertion checks formatting, not a regression test."],
+    ["not a bug fix", "This silently masks the error, not a bug fix."],
+    ["downgrading TLS", "Downgrading TLS to 1.0 exposes the session to attack."],
+    ["cannot confirm from diff", "Cannot confirm from the diff alone without checking callers."],
+    [
+      "inline code span",
+      "The matcher rejects `not a defect`, `a `` b`, and ``no confirmed defect`` as well as \\`escaped\\` and `unclosed backticks.",
+    ],
+    ["snake_case identifier", "The flag is_not_a_defect_yet remains false on error paths."],
+    [
+      "qualified no change required with contrast",
+      "The guard is missing; no change required in the caller but the callee still crashes",
+    ],
+    [
+      "qualified confirmed ok with contrast",
+      "Confirmed OK on the happy path, but the error path throws",
+    ],
+    [
+      "qualified no issue found with contrast",
+      "No issue found on the happy path, while the error path crashes",
+    ],
+    ["no issue here with contrast", "No issue here, however the null path still throws."],
+    ["confirmed ok with semicolon contrast", "Confirmed OK; however, the error path throws."],
+    ["multiline contrast after retraction", "Confirmed OK.\nHowever, the error path throws."],
+    ["not a defect with contrast", "Not a defect in the caller, but the callee crashes."],
+    [
+      "not a regression contrasting new bug",
+      "This is not a regression; the new endpoint has never checked authorization and exposes private records.",
+    ],
+    ["negated withdraw instruction", "Do not withdraw this finding until the race is covered."],
+  ])("keeps genuine blocking findings open when prose contains %s", (_label, proseLine) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      `### 1. HIGH: Genuine defect (${_label})`,
+      proseLine,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `genuine-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(true);
+    expect(result.findings[0]?.isResolved).toBe(false);
+  });
+
+  it.each([
+    [
+      "fenced code block in subsection",
+      [
+        "### 1. HIGH: Fenced retraction example",
+        "```markdown",
+        "not a defect",
+        "```",
+        "The actual bug remains unresolved.",
+      ],
+    ],
+    [
+      "indented fence inside bullet finding",
+      [
+        "- **HIGH**: Bullet with indented fence",
+        "    ```text",
+        "    no confirmed defect",
+        "    ```",
+        "  The null check is still missing.",
+      ],
+    ],
+    [
+      "nested bullet owning deeper fence",
+      [
+        "- **HIGH**: Nested bullet fence",
+        "  - **Evidence:**",
+        "    ```ts",
+        "    not a defect",
+        "    ```",
+        "  - **Impact:** Fails on empty input.",
+      ],
+    ],
+    [
+      "blockquote and lazy continuation",
+      [
+        "### 1. HIGH: Quoted retraction text",
+        "> Prior note claimed:",
+        "not a defect",
+        "",
+        "#### Verification",
+        "Still fails boundary check.",
+      ],
+    ],
+    [
+      "indented blockquote inside bullet",
+      [
+        "- **HIGH**: Bullet with quoted retraction",
+        "  > Confirmed OK.",
+        "  Real bug remains in caller.",
+      ],
+    ],
+    [
+      "indented code block in subsection",
+      [
+        "### 1. HIGH: Indented code block",
+        "The snippet below must not retract:",
+        "",
+        "    not a defect",
+        "---",
+        "Boundary guard is missing.",
+      ],
+    ],
+    [
+      "indented list-like code block in subsection",
+      [
+        "### 1. HIGH: Indented list-like code block",
+        "Example output:",
+        "",
+        "    - not a defect",
+        "Authorization is still missing.",
+      ],
+    ],
+    [
+      "multiline inline code span",
+      [
+        "### 1. HIGH: Multiline inline code span",
+        "The payload starts with `example",
+        "not a defect",
+        "` and triggers an unhandled exception.",
+      ],
+    ],
+    [
+      "nested bullet starting with fence",
+      [
+        "### 1. HIGH: Nested bullet fence",
+        "- ```text",
+        "  not a defect",
+        "  ```",
+        "Validation is still missing.",
+      ],
+    ],
+    [
+      "nested bullet starting with blockquote",
+      [
+        "### 1. HIGH: Nested bullet blockquote",
+        "- > Confirmed OK.",
+        "Authorization is still missing.",
+      ],
+    ],
+  ])("ignores retraction phrases inside %s", (_label, findingLines) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      ...findingLines,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `spoof-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(true);
+    expect(result.findings[0]?.isResolved).toBe(false);
+  });
+
+  it("detects prose retraction after a blank line ends a blockquote and handles unclosed bullet fences", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "### 1. HIGH: Retracted after blank-line blockquote break",
+      "> Prior quote about an edge case.",
+      "",
+      "Actually re-reading: not a defect.",
+      "### 2. HIGH: Unclosed nested bullet fence does not leak",
+      "- **HIGH**: Parent bullet with unclosed fence",
+      "    ```ts",
+      "    not a defect",
+      "- **HIGH**: Sibling after unclosed fence",
+      "  Missing validation on boundary.",
+      "### 3. HIGH: Unclosed nested bullet fence stops before retracted sibling",
+      "- **HIGH**: Parent bullet with unclosed fence",
+      "    ```ts",
+      "    still broken",
+      "- **HIGH**: Sibling retracted in prose",
+      "  Confirmed OK.",
+      "### 4. HIGH: Heading breaks blockquote without blank line before retraction",
+      "> Quoted text",
+      "#### Note",
+      "No change required.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: "blockquote-break-and-unclosed-fence",
+        },
+      ],
+    });
+
+    expect(
+      result.findings.map((finding) => [finding.severity, finding.isBlocking, finding.isResolved]),
+    ).toEqual([
+      ["HIGH", false, true],
+      ["HIGH", true, false],
+      ["HIGH", false, true],
+      ["HIGH", false, true],
+    ]);
+  });
+
+  it("ignores retraction phrases in finding titles while keeping those findings blocking", () => {
+    const subsectionBody = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "### 1. HIGH: No issue here means the rate-limit guard is skipped",
+      "On the non-head path the code returns early.",
+      "### 2. HIGH: Not defect-worthy? It is.",
+      "The empty-input path crashes.",
+      "### 3. HIGH: No change required",
+    ].join("\n");
+    const bulletBody = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- **HIGH**: Not a defect-worthy concern about bounds check",
+      "  Missing null check.",
+      "- **HIGH**: Confirmed OK in title only",
+    ].join("\n");
+
+    const subsectionResult = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body: subsectionBody,
+          bodyDigest: "title-retraction-subsection",
+        },
+      ],
+    });
+    const bulletResult = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body: bulletBody,
+          bodyDigest: "title-retraction-bullet",
+        },
+      ],
+    });
+
+    expect(
+      subsectionResult.findings.map((finding) => [
+        finding.severity,
+        finding.isBlocking,
+        finding.isResolved,
+      ]),
+    ).toEqual([
+      ["HIGH", true, false],
+      ["HIGH", true, false],
+      ["HIGH", true, false],
+    ]);
+    expect(
+      bulletResult.findings.map((finding) => [
+        finding.severity,
+        finding.isBlocking,
+        finding.isResolved,
+      ]),
+    ).toEqual([
+      ["HIGH", true, false],
+      ["HIGH", true, false],
+    ]);
+  });
+
+  it.each([
+    ["affirmative withdraw finding", "I withdraw this finding."],
+    ["wrapped affirmative withdrawal", "I withdraw\nthis finding."],
+    ["unqualified no confirmed defect", "No confirmed defect."],
+    [
+      "removed after tracing trailing note",
+      "No defect; retracted.\n*(Removed after tracing: equivalent semantics.)*",
+    ],
+  ])("resolves affirmative retractions under tightened rules (%s)", (_label, proseLine) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      `### 1. HIGH: Withdrawn item (${_label})`,
+      proseLine,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `tightened-positive-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.isResolved).toBe(true);
+  });
+
+  it("handles bullet titles with inline code spans closing before a genuine retraction", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- **HIGH**: Check `foo",
+      "  bar` - actually no defect here.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: "bullet-title-code-span-before-retraction",
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.isResolved).toBe(true);
+  });
+
+  it.each([
+    [
+      "conditional would withdraw if",
+      "I would withdraw this finding if the null check were added.",
+    ],
+    ["future will withdraw once", "I will withdraw this finding once tests pass."],
+    ["leading if conditional withdraw", "If the null check is added, I withdraw this finding."],
+    ["contraction would withdraw", "I'd withdraw this finding."],
+    ["wrapped negation across soft line break", "Do not\nwithdraw this finding."],
+    [
+      "component reassurance followed by open defect",
+      "No confirmed defect in the parser. The writer still drops the null check.",
+    ],
+    [
+      "open defect followed by component reassurance",
+      "The writer still drops the null check. No confirmed defect in the parser.",
+    ],
+    [
+      "that said rebuttal after confirmed ok",
+      "Confirmed OK on re-read. That said, the null check is definitely still missing.",
+    ],
+    ["even so rebuttal after confirmed ok", "Confirmed OK. Even so, the error path throws."],
+    [
+      "nevertheless rebuttal after confirmed ok",
+      "Confirmed OK. Nevertheless the null path throws.",
+    ],
+    ["question form", "No confirmed defect?"],
+  ])(
+    "keeps conditional, wrapped-negated, and open-defect findings blocking (%s)",
+    (_label, prose) => {
+      const body = [
+        "## Verdict: REQUEST CHANGES",
+        "",
+        "## Material Findings",
+        "",
+        `### 1. HIGH: Still blocking (${_label})`,
+        prose,
+      ].join("\n");
+
+      const result = normalizeDeepSeekReviewer({
+        headSha,
+        reviews: [
+          {
+            ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+            body,
+            bodyDigest: `tightened-negative-${_label}`,
+          },
+        ],
+      });
+
+      expect(result.findings).toHaveLength(1);
+      expect(result.findings[0]?.isBlocking).toBe(true);
+      expect(result.findings[0]?.isResolved).toBe(false);
+    },
+  );
+
+  it("retains multiline inline code-span context opened on a bullet title", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- **HIGH**: Crashes for `payload",
+      "  not a defect",
+      "  ` input still crashes.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: "bullet-title-multiline-code-span",
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(true);
+    expect(result.findings[0]?.isResolved).toBe(false);
+  });
+
+  it("keeps top-level bullet sibling findings isolated after an unclosed fenced code block", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "- **HIGH**: Parent bullet with unclosed fence",
+      "    ```ts",
+      "    not a defect",
+      "- **HIGH**: Sibling genuinely blocking",
+      "  Missing validation on boundary.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeNestedBulletReview("REQUEST CHANGES"),
+          body,
+          bodyDigest: "top-level-bullet-unclosed-fence",
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(2);
+    expect(
+      result.findings.map((finding) => [finding.severity, finding.isBlocking, finding.isResolved]),
+    ).toEqual([
+      ["HIGH", true, false],
+      ["HIGH", true, false],
+    ]);
+  });
+
+  it.each([
+    [
+      "withdrawal followed by neutral same-paragraph sentence",
+      "I withdraw this finding. Both paths enforce the same bounds.",
+    ],
+    [
+      "withdrawal followed by neutral paragraph",
+      "I withdraw this finding.\n\nBoth paths enforce the same bounds.",
+    ],
+    [
+      "withdrawal followed by negated defect explanation",
+      "I withdraw this finding. Empty input does not crash because the guard returns early.",
+    ],
+  ])("preserves retraction across neutral follow-ups (%s)", (_label, prose) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      `### 1. HIGH: Withdrawn with neutral explanation (${_label})`,
+      prose,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `neutral-followup-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.isResolved).toBe(true);
+  });
+
+  it.each([
+    [
+      "code removal defect report after tracing",
+      "The null check was removed after tracing the call path, so empty input crashes.",
+    ],
+    [
+      "withdrawal followed by ongoing defect assertion",
+      "I withdraw this finding. The writer still drops the null check.",
+    ],
+    [
+      "withdrawal followed by defect paragraph without still",
+      "I withdraw this finding.\n\nThe writer drops the null check.",
+    ],
+    [
+      "confirmed ok followed by caller failure without contrastive word",
+      "Confirmed OK. The caller fails on empty input.",
+    ],
+  ])("re-opens findings when code removal or ongoing defect follows (%s)", (_label, prose) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      `### 1. HIGH: Open defect (${_label})`,
+      prose,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `ongoing-defect-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(true);
+    expect(result.findings[0]?.isResolved).toBe(false);
+  });
 });
