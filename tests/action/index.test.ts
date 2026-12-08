@@ -185,9 +185,13 @@ describe("GitHub Action environment and input helpers", () => {
     expect(parseAllowedWorkflowNames(undefined)).toBe(ALLOWED_WORKFLOW_RUN_NAMES);
     expect(parseAllowedWorkflowNames("")).toBe(ALLOWED_WORKFLOW_RUN_NAMES);
     expect(parseAllowedWorkflowNames("   ")).toBe(ALLOWED_WORKFLOW_RUN_NAMES);
-    expect(parseAllowedWorkflowNames(", , \n ")).toBe(ALLOWED_WORKFLOW_RUN_NAMES);
+    expect([...parseAllowedWorkflowNames(", , \n ")]).toEqual([]);
 
-    expect([...parseAllowedWorkflowNames("CI, Lint, CodeQL")]).toEqual(["CI", "Lint", "CodeQL"]);
+    expect([...parseAllowedWorkflowNames("CI, CI, Lint, CodeQL")]).toEqual([
+      "CI",
+      "Lint",
+      "CodeQL",
+    ]);
     expect([...parseAllowedWorkflowNames("CI\nBuild & Test\r\nCodeQL\n")]).toEqual([
       "CI",
       "Build & Test",
@@ -546,6 +550,22 @@ describe("repository and pull request number extraction", () => {
           },
         },
         new Set(["CI", "merge-verdict"]),
+      ),
+    ).toBeNull();
+
+    expect(
+      extractPullRequestNumber(
+        undefined,
+        {
+          repository: { full_name: "acme/service" },
+          workflow_run: {
+            name: "PR Gate",
+            head_repository: { full_name: "acme/service" },
+            pull_requests: [{ number: 88 }],
+          },
+        },
+        new Set(["CI", "PR Gate"]),
+        "PR Gate",
       ),
     ).toBeNull();
 
@@ -1589,12 +1609,13 @@ describe("isSelfTriggeredEvent loop prevention", () => {
     expect(missingPayloadRepoRun.skipped).toBe(true);
     expect(missingPayloadRepoRun.reason).toContain("from untrusted or fork repository");
 
-    const customAllowed = new Set(["CI", "merge-verdict", "runner / merge-verdict"]);
+    const customAllowed = new Set(["CI", "PR Gate", "merge-verdict", "runner / merge-verdict"]);
     expect(
       isSelfTriggeredEvent({
         eventName: "workflow_run",
         actor: "octocat",
         allowedWorkflowNames: customAllowed,
+        currentWorkflowName: "PR Gate",
         payload: {
           repository: { full_name: "acme/service" },
           workflow_run: {
@@ -1605,11 +1626,19 @@ describe("isSelfTriggeredEvent loop prevention", () => {
       }).skipped,
     ).toBe(false);
 
-    for (const blockedName of ["ci", "coverage", "merge-verdict", "runner / merge-verdict"]) {
+    for (const blockedName of [
+      "ci",
+      "coverage",
+      "PR Gate",
+      "pr gate",
+      "merge-verdict",
+      "runner / merge-verdict",
+    ]) {
       const customBlocked = isSelfTriggeredEvent({
         eventName: "workflow_run",
         actor: "octocat",
         allowedWorkflowNames: customAllowed,
+        currentWorkflowName: "PR Gate",
         payload: {
           repository: { full_name: "acme/service" },
           workflow_run: {
@@ -1619,6 +1648,9 @@ describe("isSelfTriggeredEvent loop prevention", () => {
         },
       });
       expect(customBlocked.skipped).toBe(true);
+      if (blockedName.toLowerCase() === "pr gate" || blockedName === "merge-verdict") {
+        expect(customBlocked.reason).toContain("self workflow");
+      }
     }
   });
 
@@ -3583,5 +3615,36 @@ describe("runAction end-to-end orchestration", () => {
     expect(skippedResult.skipped).toBe(true);
     expect(skippedResult.verdict).toBe("SKIPPED_SELF_EVENT");
     expect(skippedCollect).not.toHaveBeenCalled();
+
+    for (const selfName of ["PR Gate", "merge-verdict"]) {
+      const selfEventPath = join(tempDir, `workflow_run_${selfName.replace(/\W+/g, "_")}.json`);
+      writeFileSync(
+        selfEventPath,
+        JSON.stringify({
+          repository: { full_name: "gordonpn/merge-verdict" },
+          workflow_run: {
+            name: selfName,
+            head_repository: { full_name: "gordonpn/merge-verdict" },
+            pull_requests: [{ number: 42 }],
+          },
+        }),
+        "utf8",
+      );
+      const selfCollect = vi.fn();
+      const selfResult = await runAction({
+        env: baseEnv({
+          GITHUB_EVENT_NAME: "workflow_run",
+          GITHUB_EVENT_PATH: selfEventPath,
+          GITHUB_WORKFLOW: "PR Gate",
+          "INPUT_ALLOWED-WORKFLOWS": "CI, PR Gate, merge-verdict",
+        }),
+        collector: { collectPullRequest: selfCollect },
+        now: fixedNow,
+      });
+      expect(selfResult.skipped).toBe(true);
+      expect(selfResult.verdict).toBe("SKIPPED_SELF_EVENT");
+      expect(selfResult.skipReason).toContain("self workflow");
+      expect(selfCollect).not.toHaveBeenCalled();
+    }
   });
 });

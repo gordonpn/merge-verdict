@@ -57,6 +57,8 @@ export const ALLOWED_WORKFLOW_RUN_NAMES = new Set([
   "PR-Agent",
 ]);
 
+const SELF_WORKFLOW_RUN_NAMES = new Set(["merge-verdict", "runner / merge-verdict"]);
+
 /**
  * Known automated reviewer bots permitted to trigger evaluation on pull_request_review events.
  * Stored in lower-case for case-insensitive normalization against review.user.login.
@@ -94,6 +96,7 @@ export interface SelfTriggerContext {
   readonly payload?: Record<string, unknown> | null | undefined;
   readonly requiredCheckName?: string | undefined;
   readonly allowedWorkflowNames?: ReadonlySet<string> | undefined;
+  readonly currentWorkflowName?: string | undefined;
 }
 
 /**
@@ -217,7 +220,7 @@ export function parseAllowedWorkflowNames(raw: string | undefined): ReadonlySet<
     .split(/[\r\n,]+/)
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
-  return entries.length > 0 ? new Set(entries) : ALLOWED_WORKFLOW_RUN_NAMES;
+  return new Set(entries);
 }
 
 /**
@@ -298,6 +301,18 @@ function skipForkReviewEvent(
   return null;
 }
 
+function isSelfWorkflowName(
+  workflowName: string,
+  currentWorkflowName?: string | undefined,
+): boolean {
+  const normalized = workflowName.trim().toLowerCase();
+  if (SELF_WORKFLOW_RUN_NAMES.has(normalized)) {
+    return true;
+  }
+  const normalizedCurrent = currentWorkflowName?.trim().toLowerCase() ?? "";
+  return normalizedCurrent.length > 0 && normalized === normalizedCurrent;
+}
+
 /**
  * Evaluates mandatory loop-prevention guards from `docs/events-and-state.md` Section 2.2.
  */
@@ -354,11 +369,7 @@ export function isSelfTriggeredEvent(context: SelfTriggerContext): SelfTriggerRe
   if (eventName === "workflow_run") {
     const workflowRun = asRecord(payload?.workflow_run);
     const workflowName = typeof workflowRun?.name === "string" ? workflowRun.name.trim() : "";
-    const normalizedWorkflowName = workflowName.toLowerCase();
-    if (
-      normalizedWorkflowName === "merge-verdict" ||
-      normalizedWorkflowName === "runner / merge-verdict"
-    ) {
+    if (isSelfWorkflowName(workflowName, context.currentWorkflowName)) {
       return {
         skipped: true,
         reason: `Ignored workflow_run event for self workflow "${workflowName}".`,
@@ -625,6 +636,7 @@ export function extractPullRequestNumber(
   inputPullRequestNumber: string | undefined,
   payload?: Record<string, unknown> | null,
   allowedWorkflowNames: ReadonlySet<string> = ALLOWED_WORKFLOW_RUN_NAMES,
+  currentWorkflowName?: string,
 ): number | null {
   // Whitespace-only input is absent. Any other spelling is validated as written.
   if (inputPullRequestNumber !== undefined && inputPullRequestNumber.trim() !== "") {
@@ -693,10 +705,8 @@ export function extractPullRequestNumber(
     }
     if (runKey === "workflow_run") {
       const workflowName = typeof runRecord?.name === "string" ? runRecord.name.trim() : "";
-      const normalizedWorkflowName = workflowName.toLowerCase();
       if (
-        normalizedWorkflowName === "merge-verdict" ||
-        normalizedWorkflowName === "runner / merge-verdict" ||
+        isSelfWorkflowName(workflowName, currentWorkflowName) ||
         !allowedWorkflowNames.has(workflowName)
       ) {
         continue;
@@ -928,6 +938,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
   }
 
   const allowedWorkflowNames = parseAllowedWorkflowNames(getActionInput("allowed-workflows", env));
+  const currentWorkflowName = env.GITHUB_WORKFLOW?.trim() || undefined;
 
   // Invariant: Unindexed or missing check runs are never synthesized with placeholder records.
   // Downstream policy evaluation verifies observed Checks API state directly.
@@ -936,6 +947,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     actor: env.GITHUB_ACTOR,
     payload,
     allowedWorkflowNames,
+    currentWorkflowName,
   });
 
   if (selfTrigger.skipped) {
@@ -974,6 +986,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     pullRequestNumberInput,
     payload,
     allowedWorkflowNames,
+    currentWorkflowName,
   );
 
   if (repository === null || pullRequestNumber === null) {

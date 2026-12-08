@@ -18,7 +18,7 @@ inputs:
     description: "Target pull request number for manual workflow_dispatch runs"
     required: false
   allowed-workflows:
-    description: "Optional comma- or newline-separated list of workflow_run names permitted to trigger evaluation (defaults to built-in names when omitted)"
+    description: "Optional comma- or newline-separated list of workflow_run names permitted to trigger evaluation (defaults to built-in names when omitted or blank)"
     required: false
 
 outputs:
