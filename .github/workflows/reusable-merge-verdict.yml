@@ -1,0 +1,268 @@
+name: reusable-merge-verdict
+
+on:
+  workflow_call:
+    inputs:
+      allowed_workflows:
+        description: "Optional comma- or newline-separated list of workflow_run names permitted to trigger evaluation"
+        required: false
+        type: string
+        default: ""
+      config_path:
+        description: "Repository-relative path to the verification policy configuration file"
+        required: false
+        type: string
+        default: ".github/merge-verdict.yml"
+      fail_fast:
+        description: "Exit with a non-zero code when the terminal verdict is FAIL, STALE, or ERROR"
+        required: false
+        type: boolean
+        default: false
+      pull_request_number:
+        description: "Target pull request number for manual workflow_dispatch runs"
+        required: false
+        type: string
+        default: ""
+      runtime_repository:
+        description: "GitHub repository (owner/repo) hosting the Merge Verdict action runtime"
+        required: false
+        type: string
+        default: "gordonpn/merge-verdict"
+    secrets:
+      approval_token:
+        description: "Optional token with pull-requests: write permission for automated PR approval"
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+  actions: read
+
+jobs:
+  resolve-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+      error: ${{ steps.head.outputs.error }}
+      artifact_name: ${{ steps.bundle-digest.outputs.artifact_name }}
+      bundle_sha256: ${{ steps.bundle-digest.outputs.sha256 }}
+    # Filter self-bots (merge-verdict, github-actions, dependabot) at the workflow gate.
+    # Configured third-party bot reviews evaluate via ALLOWED_REVIEWER_BOTS in the engine.
+    # Consumer workflow_run names pass through to the Action runtime (INPUT_ALLOWED-WORKFLOWS) while excluding self-workflows and fork heads.
+    if: |
+      (github.event_name == 'workflow_run' || github.event_name == 'check_run' ||
+        (github.actor != 'merge-verdict[bot]' &&
+         github.actor != 'merge-verdict' &&
+         github.actor != 'github-actions[bot]' &&
+         github.actor != 'github-actions' &&
+         github.actor != 'dependabot[bot]' &&
+         github.actor != 'dependabot')) &&
+      ((github.event_name != 'issue_comment' && github.event_name != 'pull_request_review_comment') ||
+       (!endsWith(github.actor, '[bot]') &&
+        !endsWith(github.event.comment.user.login, '[bot]') &&
+        github.event.comment.user.login == github.event.sender.login &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))) &&
+      (github.event_name != 'pull_request_review' ||
+       (github.event.action == 'dismissed' &&
+        github.event.sender.type == 'User' &&
+        !endsWith(github.actor, '[bot]') &&
+        !endsWith(github.event.sender.login, '[bot]')) ||
+       (github.event.action != 'dismissed' &&
+        github.event.review.user.type == 'Bot' &&
+        contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.event.review.user.login) &&
+        (!endsWith(github.actor, '[bot]') || contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.actor)) &&
+        (github.event.sender.type != 'Bot' || contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.event.sender.login))) ||
+       (github.event.review.user.type == 'User' &&
+        github.event.sender.type == 'User' &&
+        !endsWith(github.event.review.user.login, '[bot]') &&
+        github.event.review.user.login == github.event.sender.login &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association))) &&
+      ((github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment') ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.pull_request.number != null ||
+       (github.event.issue.pull_request != null && github.event.issue.number != null) ||
+       (github.event.check_run.pull_requests != null && github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null) ||
+       (github.event.workflow_run.pull_requests != null && github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null)) &&
+      (github.event_name != 'check_run' ||
+        (github.event.check_run.name != 'merge-verdict' &&
+         github.event.check_run.name != 'runner / merge-verdict' &&
+         (github.event.check_run.app == null ||
+          github.event.check_run.app.slug == null ||
+          (github.event.check_run.app.slug != 'github-actions' &&
+           github.event.check_run.app.slug != 'GitHub-Actions' &&
+           github.event.check_run.app.slug != 'merge-verdict')) &&
+         (github.event.sender.type != 'Bot' ||
+          (github.event.check_run.app != null &&
+           github.event.check_run.app.slug != null &&
+           github.event.check_run.app.slug != '')))) &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.name != 'merge-verdict' &&
+         github.event.workflow_run.name != 'runner / merge-verdict' &&
+         github.event.workflow_run.name != github.workflow &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
+    steps:
+      - id: head
+        name: Resolve the publication head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: >-
+            ${{ inputs.pull_request_number ||
+                github.event.inputs.pull_request_number ||
+                github.event.pull_request.number ||
+                (github.event_name == 'issue_comment' && github.event.issue.number) ||
+                (github.event_name == 'check_run' && github.event.check_run.pull_requests[0].number) ||
+                (github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].number) }}
+        run: |
+          fail_resolution() {
+            local message="$1"
+            echo "::error::$message"
+            if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+              printf 'error=%s\n' "$message" >> "$GITHUB_OUTPUT"
+            fi
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "## Merge Verdict: ERROR"
+                echo ""
+                echo "- **Stage:** Pre-evaluation head resolution"
+                echo "- **Reason:** $message"
+                echo "- **Check Run:** Not published (no trusted pull request head could be resolved)"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          }
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            fail_resolution "Expected a canonical positive pull request number."
+          fi
+          for delay in 1 2 0; do
+            if sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha 2>&1)"; then
+              break
+            fi
+            if [[ "$delay" == 0 || ! "$sha" =~ \(HTTP\ (429|5[0-9][0-9])\) ]]; then
+              printf '%s\n' "$sha" >&2
+              fail_resolution "Unable to resolve the PR head. Verify PR access or redispatch after GitHub recovers."
+            fi
+            sleep "$delay"
+          done
+          if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+            fail_resolution "GitHub did not return a valid pull request head SHA."
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Validate runtime reference
+        env:
+          RUNTIME_REPOSITORY: ${{ inputs.runtime_repository }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RUNTIME_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid runtime_repository input."
+            exit 1
+          fi
+          owner="${RUNTIME_REPOSITORY%%/*}"
+          repo="${RUNTIME_REPOSITORY#*/}"
+          if [[ "$owner" == "." || "$owner" == ".." || "$repo" == "." || "$repo" == ".." ]]; then
+            echo "::error::Invalid runtime_repository owner or repository segment."
+            exit 1
+          fi
+          if [[ ! "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid github.workflow_sha."
+            exit 1
+          fi
+
+      - name: Checkout Merge Verdict runtime
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.runtime_repository }}
+          ref: ${{ github.workflow_sha }}
+          path: .merge-verdict-runtime
+          persist-credentials: false
+
+      - id: bundle-check
+        name: Check for prebuilt action bundle
+        run: |
+          set -euo pipefail
+          if [[ -f ".merge-verdict-runtime/dist/action.js" ]]; then
+            echo "prebuilt=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prebuilt=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup pnpm
+        if: steps.bundle-check.outputs.prebuilt != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        if: steps.bundle-check.outputs.prebuilt != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: .merge-verdict-runtime/pnpm-lock.yaml
+
+      - name: Install dependencies
+        if: steps.bundle-check.outputs.prebuilt != 'true'
+        working-directory: .merge-verdict-runtime
+        run: pnpm install --frozen-lockfile
+
+      - name: Build action bundle
+        if: steps.bundle-check.outputs.prebuilt != 'true'
+        working-directory: .merge-verdict-runtime
+        run: pnpm run build
+
+      - id: bundle-digest
+        name: Compute action bundle digest
+        run: 'set -euo pipefail; printf "sha256=%s\nartifact_name=merge-verdict-bundle-%s\n" "$(sha256sum .merge-verdict-runtime/dist/action.js | cut -d" " -f1)" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"'
+
+      - name: Upload action bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.bundle-digest.outputs.artifact_name }}
+          path: .merge-verdict-runtime/dist/action.js
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  evaluate:
+    name: runner / merge-verdict
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: resolve-head
+    concurrency:
+      group: merge-verdict-publisher-${{ needs.resolve-head.outputs.sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+
+      - name: Download action bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.resolve-head.outputs.artifact_name }}
+          path: dist
+
+      - name: Verify action bundle digest
+        env:
+          BUNDLE_SHA256: ${{ needs.resolve-head.outputs.bundle_sha256 }}
+        run: 'set -euo pipefail; [[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] && printf "%s  dist/action.js\n" "$BUNDLE_SHA256" | sha256sum -c -'
+
+      - id: merge-verdict
+        name: Run Merge Verdict
+        env:
+          INPUT_GITHUB-TOKEN: ${{ github.token }}
+          INPUT_APPROVAL-TOKEN: ${{ secrets.approval_token }}
+          INPUT_CONFIG-PATH: ${{ inputs.config_path }}
+          INPUT_FAIL-FAST: ${{ inputs.fail_fast }}
+          INPUT_PULL-REQUEST-NUMBER: ${{ inputs.pull_request_number }}
+          INPUT_ALLOWED-WORKFLOWS: ${{ inputs.allowed_workflows }}
+          MERGE_VERDICT_LOCKED_HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+        run: node dist/action.js
