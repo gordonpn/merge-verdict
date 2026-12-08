@@ -2349,6 +2349,12 @@ None.`,
     ["no change required", "No change required."],
     ["dropping from findings", "Purely stylistic; dropping this from findings."],
     ["nested bullet retraction", "  - **Re-check:** __not a defect__; no change required."],
+    ["indented paragraph continuation", "Initial observation on the first line\n    Confirmed OK."],
+    [
+      "negated then genuine regression retraction",
+      "They said not no regression. Confirmed: no regression was introduced here.",
+    ],
+    ["negated then genuine retract this", "Do not retract this. On re-check, retract this."],
   ])("detects self-retraction phrasing (%s)", (_label, proseLine) => {
     const body = [
       "## Verdict: REQUEST CHANGES",

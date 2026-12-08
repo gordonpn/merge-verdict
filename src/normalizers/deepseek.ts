@@ -48,7 +48,7 @@ const RETRACTION_PATTERNS: readonly RegExp[] = [
   /\bno confirmed (?:defect|bug|regression)\b/i,
   /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)(?:(?:actually|there is)\s+)?no defect(?:\s+(?:here|remains|confirmed|found))?(?=[.!?;]|$)/i,
   /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression\s+(?:here|in this (?:diff|pr|change))(?=[.!?;]|$))|defect-worthy)\b/i,
-  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)|was\s+introduced(?:\s+by this (?:change|diff|pr))?))?(?=[.!?;]|$)/i,
+  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)|was\s+introduced(?:\s+(?:here|by this (?:change|diff|pr)))?))?(?=[.!?;]|$)/i,
   /\b(?:retract|withdraw)(?:ing|ed|n|s)? (?:this|the|my)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
   /\b(?:retract|withdraw)(?:ing|ed|s)? this(?=[.!?;]|$)/i,
   /\bdowngrad(?:e|ed|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
@@ -621,14 +621,16 @@ function stripMarkdownFormatting(line: string): string {
 
 function matchesStandaloneRetraction(prose: string): boolean {
   for (const pattern of RETRACTION_PATTERNS) {
-    const match = pattern.exec(prose);
-    if (!match) {
-      continue;
-    }
-    const prefix = prose.slice(0, match.index);
-    const trailing = prose.slice(match.index + match[0].length);
-    if (!NEGATED_PREFIX.test(prefix) && !TRAILING_CONTRAST.test(trailing)) {
-      return true;
+    const globalPattern = new RegExp(
+      pattern.source,
+      pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`,
+    );
+    for (const match of prose.matchAll(globalPattern)) {
+      const prefix = prose.slice(0, match.index);
+      const trailing = prose.slice(match.index + match[0].length);
+      if (!NEGATED_PREFIX.test(prefix) && !TRAILING_CONTRAST.test(trailing)) {
+        return true;
+      }
     }
   }
   return false;
@@ -650,8 +652,8 @@ function isRetractedFinding(
     }
     const stripped = stripInlineCodeSpans(paragraphLines.join("\n"));
     for (const line of stripped.split("\n")) {
-      const prose = stripMarkdownFormatting(line);
-      if (LEADING_CONTRAST.test(prose.trimStart())) {
+      const prose = stripMarkdownFormatting(line).trimStart();
+      if (LEADING_CONTRAST.test(prose)) {
         retracted = false;
       }
       if (matchesStandaloneRetraction(prose)) {
@@ -717,9 +719,8 @@ function isRetractedFinding(
       }
     }
 
-    // Check indented code blocks relative to the active owner before accepting nested bullets.
-    if (measureIndent(contentLine) >= 4) {
-      flushParagraph();
+    // Indented code blocks cannot interrupt an active paragraph per CommonMark.
+    if (measureIndent(contentLine) >= 4 && paragraphLines.length === 0) {
       continue;
     }
 
