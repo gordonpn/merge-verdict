@@ -311,6 +311,7 @@ const CanonicalMergeVerdictConfigSchema = z
       if (names) names.push({ index, name });
       else groupNames.set(normalized, [{ index, name }]);
     }
+    const unnamedSubjects = new Set<string>();
     for (let index = 0; index < config.requiredReviewerGroups.length; index++) {
       const group = config.requiredReviewerGroups[index];
       if (!group) continue;
@@ -324,6 +325,16 @@ const CanonicalMergeVerdictConfigSchema = z
           path: ["requiredReviewerGroups", index, "reviewers"],
           message: `Reviewer group subject "${joined}" collides with reviewer group name "${otherName}".`,
         });
+      }
+      if (!group.name) {
+        if (unnamedSubjects.has(joined)) {
+          context.addIssue({
+            code: "custom",
+            path: ["requiredReviewerGroups", index, "reviewers"],
+            message: `Duplicate unnamed reviewer group subject "${joined}".`,
+          });
+        }
+        unnamedSubjects.add(joined);
       }
     }
     if (

@@ -778,6 +778,99 @@ required_reviewer_groups:
     expect(ownSubject.requiredReviewerGroups[1]?.reviewers).toEqual(["alice"]);
   });
 
+  it("rejects unnamed reviewer groups that share a joined subject", () => {
+    const duplicate = MergeVerdictConfigSchema.safeParse({
+      requiredReviewerGroups: [{ reviewers: ["a", "b"] }, { reviewers: ["b", "a"] }],
+    });
+
+    expect(duplicate.success).toBe(false);
+    if (!duplicate.success) {
+      expect(duplicate.error.issues).toEqual([
+        {
+          code: "custom",
+          path: ["requiredReviewerGroups", 1, "reviewers"],
+          message: 'Duplicate unnamed reviewer group subject "a,b".',
+        },
+      ]);
+    }
+
+    const withInGroupDuplicate = MergeVerdictConfigSchema.safeParse({
+      requiredReviewerGroups: [{ reviewers: ["a", "b"] }, { reviewers: ["b", "a", "a"] }],
+    });
+    expect(withInGroupDuplicate.success).toBe(false);
+    if (!withInGroupDuplicate.success) {
+      expect(withInGroupDuplicate.error.issues).toEqual([
+        {
+          code: "custom",
+          path: ["requiredReviewerGroups", 1, "reviewers", 2],
+          message: 'Duplicate reviewer "a" in reviewer group.',
+        },
+        {
+          code: "custom",
+          path: ["requiredReviewerGroups", 1, "reviewers"],
+          message: 'Duplicate unnamed reviewer group subject "a,b".',
+        },
+      ]);
+    }
+
+    const tripleDuplicate = MergeVerdictConfigSchema.safeParse({
+      requiredReviewerGroups: [
+        { reviewers: ["a", "b"] },
+        { reviewers: ["b", "a"] },
+        { reviewers: ["a", "b"] },
+      ],
+    });
+    expect(tripleDuplicate.success).toBe(false);
+    if (!tripleDuplicate.success) {
+      expect(tripleDuplicate.error.issues).toEqual([
+        {
+          code: "custom",
+          path: ["requiredReviewerGroups", 1, "reviewers"],
+          message: 'Duplicate unnamed reviewer group subject "a,b".',
+        },
+        {
+          code: "custom",
+          path: ["requiredReviewerGroups", 2, "reviewers"],
+          message: 'Duplicate unnamed reviewer group subject "a,b".',
+        },
+      ]);
+    }
+  });
+
+  it("accepts unnamed groups with distinct joined subjects and differently named groups with identical reviewers", () => {
+    const distinctUnnamed = MergeVerdictConfigSchema.parse({
+      requiredReviewerGroups: [{ reviewers: ["a", "b"] }, { reviewers: ["a", "c"] }],
+    });
+    expect(distinctUnnamed.requiredReviewerGroups).toEqual([
+      { minCompleted: 1, reviewers: ["a", "b"] },
+      { minCompleted: 1, reviewers: ["a", "c"] },
+    ]);
+
+    const caseDifferentiatedUnnamed = MergeVerdictConfigSchema.parse({
+      requiredReviewerGroups: [{ reviewers: ["a", "b"] }, { reviewers: ["A", "b"] }],
+    });
+    expect(caseDifferentiatedUnnamed.requiredReviewerGroups).toHaveLength(2);
+
+    const differentlyNamed = MergeVerdictConfigSchema.parse({
+      requiredReviewerGroups: [
+        { name: "team-1", reviewers: ["a", "b"] },
+        { name: "team-2", reviewers: ["b", "a"] },
+      ],
+    });
+    expect(differentlyNamed.requiredReviewerGroups).toEqual([
+      { name: "team-1", minCompleted: 1, reviewers: ["a", "b"] },
+      { name: "team-2", minCompleted: 1, reviewers: ["b", "a"] },
+    ]);
+
+    const unnamedAndNamed = MergeVerdictConfigSchema.parse({
+      requiredReviewerGroups: [
+        { reviewers: ["a", "b"] },
+        { name: "team-1", reviewers: ["b", "a"] },
+      ],
+    });
+    expect(unnamedAndNamed.requiredReviewerGroups).toHaveLength(2);
+  });
+
   it("parses valid long_window_rate_limit_timeout_minutes", () => {
     const config = parseConfig(`
 allow_advisory_exemptions: true
