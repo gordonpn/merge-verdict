@@ -976,4 +976,209 @@ describe("normalizeCodeRabbitReviewer", () => {
     expect(result.findings[1]?.severity).toBe("MEDIUM");
     expect(result.findings[1]?.isBlocking).toBe(true);
   });
+
+  it("ignores horizontal rules in CodeRabbit v1 Actionable comments layout before autofix checkbox", () => {
+    const checkRuns: GitHubCheckRun[] = [
+      {
+        id: 21,
+        name: "CodeRabbit",
+        status: "completed",
+        conclusion: "success",
+        commitSha: headSha,
+        detailsUrl: null,
+        output: { title: null, summary: "Review completed.", text: null },
+        startedAt: null,
+        completedAt: null,
+      },
+    ];
+    const reviews: GitHubReviewSubmission[] = [
+      {
+        id: 803,
+        reviewerLogin: "coderabbitai[bot]",
+        state: "COMMENTED",
+        commitSha: headSha,
+        submittedAt: "2026-10-01T10:00:00Z",
+        body: `<!-- coderabbit-ai-generated:v1 -->
+
+**Actionable comments posted: 1**
+
+## Actionable comments
+
+<details>
+<summary>Outside diff range comments (1)</summary>
+</details>
+
+---
+
+<!-- autofix_checkbox_start -->
+- [ ] <!-- {"checkboxId":"4b0d0e0a-96d7-4f10-b296-3a18ea78f0b9"} --> Fix comments: Fix CodeRabbit comments on this PR`,
+        bodyDigest: "d803",
+      },
+    ];
+
+    const result = normalizeCodeRabbitReviewer({
+      headSha,
+      checkRuns,
+      reviewThreads: [],
+      reviews,
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("APPROVE");
+    expect(result.findings).toEqual([]);
+  });
+
+  it("ignores asterisk, underscore, spaced, and blockquoted Markdown thematic breaks in review body", () => {
+    const reviews: GitHubReviewSubmission[] = [
+      {
+        id: 804,
+        reviewerLogin: "coderabbitai[bot]",
+        state: "COMMENTED",
+        commitSha: headSha,
+        submittedAt: "2026-10-01T10:00:00Z",
+        body: `## Actionable comments
+
+---
+***
+___
+- - -
+* * *
+_ _ _
+> ---
+> - - -
+* ---
+
+<details>
+<summary>Nitpicks</summary>
+---
+***
+___
+- - -
+</details>`,
+        bodyDigest: "d804",
+      },
+    ];
+
+    const result = normalizeCodeRabbitReviewer({
+      headSha,
+      checkRuns: [],
+      reviewThreads: [],
+      reviews,
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("APPROVE");
+    expect(result.findings).toEqual([]);
+  });
+
+  it("retains genuine outside-diff findings alongside thematic breaks as blocking findings", () => {
+    const reviews: GitHubReviewSubmission[] = [
+      {
+        id: 805,
+        reviewerLogin: "coderabbitai[bot]",
+        state: "COMMENTED",
+        commitSha: headSha,
+        submittedAt: "2026-10-01T10:00:00Z",
+        body: `## Actionable comments
+
+<details>
+<summary>Actionable comments outside diff</summary>
+
+---
+
+- Potential issue: Missing authentication guard on admin route.
+
+***
+
+> Refactor suggestion: Extract shared validation helper.
+
+___
+
+</details>
+
+- - -`,
+        bodyDigest: "d805",
+      },
+    ];
+
+    const result = normalizeCodeRabbitReviewer({
+      headSha,
+      checkRuns: [],
+      reviewThreads: [],
+      reviews,
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(2);
+    expect(result.findings[0]?.id).toBe("coderabbit_review_805_2");
+    expect(result.findings[0]?.severity).toBe("HIGH");
+    expect(result.findings[0]?.isBlocking).toBe(true);
+    expect(result.findings[0]?.title).toBe(
+      "Potential issue: Missing authentication guard on admin route.",
+    );
+    expect(result.findings[1]?.id).toBe("coderabbit_review_805_4");
+    expect(result.findings[1]?.severity).toBe("MEDIUM");
+    expect(result.findings[1]?.isBlocking).toBe(true);
+    expect(result.findings[1]?.title).toBe(
+      "Refactor suggestion: Extract shared validation helper.",
+    );
+  });
+
+  it("ignores nested blockquote, plus-bullet, and ordered-list separators while keeping finding IDs stable", () => {
+    const reviews: GitHubReviewSubmission[] = [
+      {
+        id: 806,
+        reviewerLogin: "coderabbitai[bot]",
+        state: "COMMENTED",
+        commitSha: headSha,
+        submittedAt: "2026-10-01T10:00:00Z",
+        body: `## Actionable comments
+
+<details>
+<summary>Actionable comments outside diff</summary>
+- Potential issue: First finding keeps slot 1.
+> > ---
+> > - - -
++ ---
+1. ---
+2) ***
+> > Critical security finding: Nested blockquote finding keeps slot 7.
+1. Refactor suggestion: Numbered bullet finding keeps slot 8.
++ Potential issue: Plus bullet finding keeps slot 9.
+</details>`,
+        bodyDigest: "d806",
+      },
+    ];
+
+    const result = normalizeCodeRabbitReviewer({
+      headSha,
+      checkRuns: [],
+      reviewThreads: [],
+      reviews,
+      conversationComments: [],
+    });
+
+    expect(result.status).toBe("COMPLETED");
+    expect(result.verdict).toBe("CHANGES_REQUESTED");
+    expect(result.findings).toHaveLength(4);
+    expect(result.findings[0]?.id).toBe("coderabbit_review_806_1");
+    expect(result.findings[0]?.severity).toBe("HIGH");
+    expect(result.findings[1]?.id).toBe("coderabbit_review_806_7");
+    expect(result.findings[1]?.severity).toBe("BLOCKER");
+    expect(result.findings[1]?.title).toBe(
+      "Critical security finding: Nested blockquote finding keeps slot 7.",
+    );
+    expect(result.findings[2]?.id).toBe("coderabbit_review_806_8");
+    expect(result.findings[2]?.severity).toBe("MEDIUM");
+    expect(result.findings[2]?.title).toBe(
+      "Refactor suggestion: Numbered bullet finding keeps slot 8.",
+    );
+    expect(result.findings[3]?.id).toBe("coderabbit_review_806_9");
+    expect(result.findings[3]?.severity).toBe("HIGH");
+    expect(result.findings[3]?.title).toBe("Potential issue: Plus bullet finding keeps slot 9.");
+  });
 });

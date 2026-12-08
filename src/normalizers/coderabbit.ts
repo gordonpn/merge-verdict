@@ -27,6 +27,7 @@ const RATE_LIMIT_PATTERNS = [
   /free oss reviews/i,
   /free limit to reset/i,
 ];
+const HORIZONTAL_RULE_PATTERN = /^(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
 
 function isCodeRabbitAuthor(login: string | null): boolean {
   return login !== null && CODERABBIT_LOGINS.has(login.toLowerCase());
@@ -201,14 +202,23 @@ function parseReviewBodyFindings(review: GitHubReviewSubmission): NormalizedFind
     }
 
     let itemText = trimmed;
-    if (itemText.startsWith(">")) {
+    while (itemText.startsWith(">")) {
       itemText = itemText.slice(1).trim();
+    }
+    // Check before stripping list prefixes so spaced thematic breaks ("- - -", "* * *") are not truncated.
+    if (HORIZONTAL_RULE_PATTERN.test(itemText)) {
+      // Reserve the skipped separator's slot so subsequent real findings keep stable IDs for existing waivers.
+      itemIndex++;
+      continue;
     }
     if (itemText.startsWith("- [ ]") || itemText.startsWith("- [x]")) {
       continue;
     }
-    if (itemText.startsWith("- ") || itemText.startsWith("* ")) {
-      itemText = itemText.slice(2).trim();
+    itemText = itemText.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, "").trim();
+
+    if (HORIZONTAL_RULE_PATTERN.test(itemText)) {
+      itemIndex++;
+      continue;
     }
 
     if (
