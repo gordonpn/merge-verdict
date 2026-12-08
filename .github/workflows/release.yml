@@ -1,0 +1,132 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic release tag to validate and publish (for example v0.1.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate and smoke-test release artifacts without tagging or publishing"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: runner / release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Validate release version format
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid semantic version tag '$RELEASE_VERSION'. Expected vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+
+      - name: Checkout trusted default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert trusted default branch checkout
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EXPECTED_REPOSITORY: ${{ github.repository }}
+        run: bash scripts/assert-default-branch.sh
+
+      - name: Verify release tag does not already exist
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_VERSION" >/dev/null 2>&1; then
+            echo "::error::Release tag '$RELEASE_VERSION' already exists on origin."
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run typecheck, lint, tests, and bundle checks
+        run: |
+          set -euo pipefail
+          pnpm run typecheck
+          pnpm run lint
+          pnpm test
+          pnpm run test:build
+
+      - name: Stage and smoke-test standalone Action release bundle
+        id: stage
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          stage_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/merge-verdict-release-XXXXXX")"
+          mkdir -p "$stage_dir/dist"
+          cp action.yml package.json LICENSE README.md "$stage_dir/"
+          cp dist/action.js dist/action.js.map "$stage_dir/dist/"
+          MERGE_VERDICT_DISABLE_AUTORUN=true node "$stage_dir/dist/action.js"
+          (
+            cd "$stage_dir"
+            sha256sum action.yml dist/action.js dist/action.js.map > SHA256SUMS.txt
+          )
+          echo "stage_dir=$stage_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Tag and publish GitHub Release
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_STAGE_DIR: ${{ steps.stage.outputs.stage_dir }}
+        run: |
+          set -euo pipefail
+          source_sha="$(git rev-parse HEAD)"
+          git -C "$RELEASE_STAGE_DIR" init -q
+          git -C "$RELEASE_STAGE_DIR" config user.name "github-actions[bot]"
+          git -C "$RELEASE_STAGE_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$RELEASE_STAGE_DIR" add action.yml dist/action.js dist/action.js.map package.json LICENSE README.md SHA256SUMS.txt
+          git -C "$RELEASE_STAGE_DIR" commit -q -m "release: publish $RELEASE_VERSION from $source_sha"
+          git -C "$RELEASE_STAGE_DIR" tag -a "$RELEASE_VERSION" -m "Merge Verdict $RELEASE_VERSION (source $source_sha)"
+          auth_header="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -C "$RELEASE_STAGE_DIR" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth_header" push "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$RELEASE_VERSION"
+          release_notes="$(mktemp "${RUNNER_TEMP:-/tmp}/merge-verdict-notes-XXXXXX.md")"
+          {
+            echo "Automated release \`$RELEASE_VERSION\` built from default branch commit \`$source_sha\`."
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo ""
+            echo '```text'
+            cat "$RELEASE_STAGE_DIR/SHA256SUMS.txt"
+            echo '```'
+          } > "$release_notes"
+          gh release create "$RELEASE_VERSION" \
+            "$RELEASE_STAGE_DIR/dist/action.js" \
+            "$RELEASE_STAGE_DIR/dist/action.js.map" \
+            "$RELEASE_STAGE_DIR/SHA256SUMS.txt" \
+            --verify-tag \
+            --title "Merge Verdict $RELEASE_VERSION" \
+            --notes-file "$release_notes"
