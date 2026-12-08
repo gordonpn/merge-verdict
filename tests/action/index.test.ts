@@ -21,6 +21,7 @@ import {
 } from "../../src/action/index.js";
 import type { GitHubPullRequestData } from "../../src/collector/github-collector.js";
 import { VERSION } from "../../src/index.js";
+import type { ApprovalClient, ApprovalReview } from "../../src/publisher/approval-provider.js";
 import type {
   ChecksClient,
   CreateCheckRunParams,
@@ -3646,5 +3647,269 @@ describe("runAction end-to-end orchestration", () => {
       expect(selfResult.skipReason).toContain("self workflow");
       expect(selfCollect).not.toHaveBeenCalled();
     }
+  });
+
+  it("wires ApprovalProvider, risk eligibility, token isolation, dismissal, and failure isolation", async () => {
+    const headSha = createPullRequestFixture().headSha;
+    const ownedApproval: ApprovalReview = {
+      id: 700,
+      author: "merge-verdict[bot]",
+      commitId: headSha,
+      state: "APPROVED",
+      submittedAt: "2026-12-01T12:00:00Z",
+    };
+
+    const makeApprovalClientMock = (overrides: Partial<ApprovalClient> = {}): ApprovalClient => ({
+      getHeadSha: vi.fn(async () => headSha),
+      listReviews: vi.fn(async () => []),
+      submitApproval: vi.fn<ApprovalClient["submitApproval"]>(async (target) => ({
+        id: 701,
+        author: "merge-verdict[bot]",
+        commitId: target.commitId,
+        state: "APPROVED",
+        submittedAt: "2026-12-01T12:01:00Z",
+      })),
+      dismissReview: vi.fn(async () => {}),
+      isOwnedReview: vi.fn((review) => review.author === "merge-verdict[bot]"),
+      ...overrides,
+    });
+
+    // 1. provider=none performs zero approval client calls
+    const unusedFactory = vi.fn();
+    const noneResult = await runAction({
+      env: baseEnv(),
+      collector: { collectPullRequest: vi.fn().mockResolvedValue(createPullRequestFixture()) },
+      checksClient: createChecksFixture().client,
+      createApprovalClient: unusedFactory,
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(noneResult.verdict).toBe("PASS");
+    expect(noneResult.approvalResult?.approvalStatus).toBe("skipped_provider_none");
+    expect(unusedFactory).not.toHaveBeenCalled();
+    expect(readFileSync(outputFile, "utf8")).toContain("approval-status<<");
+    expect(readFileSync(outputFile, "utf8")).toContain("skipped_provider_none");
+
+    // 2. github_app + eligible PASS submits approval and forwards checkRunUrl
+    const appPolicy = [
+      "required_checks:",
+      "  - ci / test",
+      "verification:",
+      "  require_code_evidence: false",
+      "approval:",
+      "  required_check: merge-verdict",
+      "  providers:",
+      "    - github_app",
+      "  risk:",
+      "    low:",
+      "      paths:",
+      '        - "docs/**"',
+      "      automated_approval: allowed",
+      "      require_human_review: false",
+      "      effort: lite",
+      "    high:",
+      "      paths:",
+      '        - "src/**"',
+      "      automated_approval: disallowed",
+      "      require_human_review: true",
+      "      effort: max",
+    ].join("\n");
+
+    const submitClient = makeApprovalClientMock();
+    const submittedFactory = vi.fn(() => submitClient);
+    const submitRes = await runAction({
+      env: baseEnv({ "INPUT_APPROVAL-TOKEN": "ghs_app_installation_token" }),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["docs/guide.md"],
+            policyContent: appPolicy,
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      createApprovalClient: submittedFactory,
+      now: fixedNow,
+    });
+    expect(submitRes.verdict).toBe("PASS");
+    expect(submittedFactory).toHaveBeenCalledWith("ghs_app_installation_token", {
+      hasDedicatedToken: true,
+    });
+    expect(submitRes.approvalResult).toMatchObject({
+      approvalStatus: "submitted",
+      provider: "github_app",
+      reviewId: 701,
+    });
+    expect(submitClient.submitApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commitId: headSha,
+        body: expect.stringContaining("https://example.test/check"),
+      }),
+    );
+    expect(submitRes.report).toContain("Approval status: `submitted`");
+
+    // 3. Ineligible risk tier skips approval and dismisses prior owned approval
+    const ineligibleClient = makeApprovalClientMock({
+      listReviews: vi.fn(async () => [ownedApproval]),
+    });
+    const fallbackFactory = vi.fn(() => ineligibleClient);
+    const ineligibleRes = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["src/core.ts"],
+            policyContent: appPolicy,
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      createApprovalClient: fallbackFactory,
+      now: fixedNow,
+    });
+    expect(ineligibleRes.verdict).toBe("PASS");
+    expect(fallbackFactory).toHaveBeenCalledWith("test-token", { hasDedicatedToken: false });
+    expect(ineligibleRes.approvalResult?.approvalStatus).toBe("skipped_by_policy");
+    expect(ineligibleClient.dismissReview).toHaveBeenCalledWith({
+      owner: "gordonpn",
+      repo: "merge-verdict",
+      pullNumber: 42,
+      reviewId: 700,
+    });
+    expect(ineligibleClient.submitApproval).not.toHaveBeenCalled();
+
+    // 4. Non-PASS verdict dismisses prior owned approval while keeping FAIL verdict
+    const failClient = makeApprovalClientMock({
+      listReviews: vi.fn(async () => [ownedApproval]),
+    });
+    const failRes = await runAction({
+      env: baseEnv({ "INPUT_FAIL-FAST": "true", "INPUT_APPROVAL-TOKEN": "ghs_app_token" }),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["docs/guide.md"],
+            policyContent: appPolicy,
+            checkRuns: [
+              {
+                id: 101,
+                name: "ci / test",
+                status: "completed",
+                conclusion: "failure",
+                commitSha: headSha,
+                detailsUrl: "https://example.test/fail",
+                output: {
+                  title: "Failed",
+                  summary: "Tests failed",
+                  text: null,
+                },
+                startedAt: "2026-11-14T12:00:00Z",
+                completedAt: "2026-11-14T12:01:00Z",
+              },
+            ],
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      approvalClient: failClient,
+      now: fixedNow,
+    });
+    expect(failRes.verdict).toBe("FAIL");
+    expect(failRes.exitCode).toBe(1);
+    expect(failRes.approvalResult?.approvalStatus).toBe("skipped_by_policy");
+    expect(failClient.dismissReview).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewId: 700 }),
+    );
+    expect(failClient.submitApproval).not.toHaveBeenCalled();
+
+    // 5. github_copilot forwards resolved effort mapped from risk tier
+    const copilotPolicy = appPolicy.replace("github_app", "github_copilot");
+    const requestCopilotReview = vi.fn(async () => {});
+    const copilotClient = makeApprovalClientMock({ requestCopilotReview });
+    const copilotRes = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["docs/guide.md"],
+            policyContent: copilotPolicy,
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      approvalClient: copilotClient,
+      now: fixedNow,
+    });
+    expect(copilotRes.verdict).toBe("PASS");
+    expect(copilotRes.approvalResult?.approvalStatus).toBe("requested_pending");
+    expect(requestCopilotReview).toHaveBeenCalledWith(
+      expect.objectContaining({ headSha, effort: "Lite" }),
+    );
+
+    // 6. Approval client exception is isolated and tokens are sanitized
+    const throwingClient = makeApprovalClientMock({
+      submitApproval: vi.fn(async () => {
+        throw new Error("HTTP 500 with ghp_secretTokenValue12345");
+      }),
+    });
+    const errorRes = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["docs/guide.md"],
+            policyContent: appPolicy,
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      approvalClient: throwingClient,
+      now: fixedNow,
+    });
+    expect(errorRes.verdict).toBe("PASS");
+    expect(errorRes.exitCode).toBe(0);
+    expect(errorRes.approvalResult?.approvalStatus).toBe("failed");
+    expect(errorRes.report).toContain("[REDACTED_TOKEN]");
+    expect(errorRes.report).not.toContain("ghp_secretTokenValue12345");
+
+    // 7. Multi-provider fallback advances from failed github_copilot to github_app
+    const fallbackPolicy = [
+      "required_checks:",
+      "  - ci / test",
+      "verification:",
+      "  require_code_evidence: false",
+      "approval:",
+      "  required_check: merge-verdict",
+      "  providers:",
+      "    - github_copilot",
+      "    - github_app",
+      "  risk:",
+      "    low:",
+      "      paths:",
+      '        - "docs/**"',
+      "      automated_approval: allowed",
+      "      require_human_review: false",
+      "      effort: balanced",
+    ].join("\n");
+    const multiClient = makeApprovalClientMock();
+    const multiRes = await runAction({
+      env: baseEnv({ "INPUT_APPROVAL-TOKEN": "ghs_app_token" }),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["docs/guide.md"],
+            policyContent: fallbackPolicy,
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      approvalClient: multiClient,
+      now: fixedNow,
+    });
+    expect(multiRes.verdict).toBe("PASS");
+    expect(multiRes.approvalResult).toMatchObject({
+      approvalStatus: "submitted",
+      provider: "github_app",
+      reviewId: 701,
+    });
   });
 });

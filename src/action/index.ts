@@ -8,6 +8,7 @@ import {
 } from "../collector/github-collector.js";
 import { DEFAULT_CONFIG_FILE_PATH, parseConfig } from "../config/loader.js";
 import { VERSION } from "../index.js";
+import type { VerificationEffort } from "../models/config.js";
 import type { ReviewSnapshot } from "../models/snapshot.js";
 import {
   buildReviewSnapshotFromPullRequest,
@@ -17,6 +18,11 @@ import { evaluatePolicy, type PolicyEvaluation, type PolicyVerdict } from "../po
 import { checkIssueLinks } from "../policy/issue-links.js";
 import { evaluateRiskTier, type RiskTierEvaluation } from "../policy/risk-tier.js";
 import { parseMaintainerWaivers } from "../policy/waivers.js";
+import type {
+  ApprovalClient,
+  ApprovalProviderName,
+  ApprovalResult,
+} from "../publisher/approval-provider.js";
 import {
   type ChecksClient,
   createOctokitChecksClient,
@@ -24,6 +30,11 @@ import {
   publishErrorCheckRun,
 } from "../publisher/checks-api.js";
 import { type ChecksReport, formatChecksReport } from "../publisher/checks-formatter.js";
+import {
+  createOctokitApprovalClient,
+  DEFAULT_APPROVAL_AUTHOR,
+  publishPullRequestApproval,
+} from "../publisher/pr-review.js";
 
 /**
  * Bot identities that Merge Verdict ignores to prevent self-triggering loops.
@@ -124,6 +135,11 @@ export interface ActionRuntimeOptions {
   readonly collector?: PullRequestCollector;
   readonly checksClient?: ChecksClient;
   readonly createChecksClient?: (token: string) => ChecksClient;
+  readonly approvalClient?: ApprovalClient;
+  readonly createApprovalClient?: (
+    token: string,
+    options: { readonly hasDedicatedToken: boolean },
+  ) => ApprovalClient;
   readonly createCollector?: (token: string) => PullRequestCollector;
   readonly now?: () => Date;
   readonly normalizers?: readonly ReviewerNormalizer[];
@@ -150,7 +166,14 @@ export interface ActionRunResult {
   readonly riskTier: RiskTierEvaluation | null;
   readonly evaluation: PolicyEvaluation | null;
   readonly checksReport: ChecksReport | null;
+  readonly approvalResult: ApprovalResult | null;
 }
+
+const APPROVAL_EFFORT_MAP: Readonly<Record<VerificationEffort, "Lite" | "Balanced" | "Max">> = {
+  lite: "Lite",
+  balanced: "Balanced",
+  max: "Max",
+};
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -803,6 +826,7 @@ function failBeforeSnapshot(params: {
     riskTier: null,
     evaluation: null,
     checksReport: null,
+    approvalResult: null,
   };
 }
 
@@ -813,6 +837,8 @@ function appendMetadataFooter(params: {
   readonly headSha: string;
   readonly risk: RiskTierEvaluation;
   readonly evaluation: PolicyEvaluation;
+  readonly approvalResult?: ApprovalResult;
+  readonly approvalDiagnostic?: string;
 }): string {
   const lines: string[] = [
     params.baseText.trimEnd(),
@@ -824,10 +850,14 @@ function appendMetadataFooter(params: {
     `- Base policy revision: \`${params.policyVersion}\``,
     `- Policy path: \`${params.configPath}\``,
     `- Path risk tier: \`${params.risk.tier ?? "baseline"}\` (effort: \`${params.risk.effort}\`, automated approval: \`${params.risk.automatedApproval}\`, human review required: \`${String(params.risk.requiresHumanReview)}\`, auto-approve eligible: \`${String(params.risk.canAutoApprove)}\`)`,
-    "",
-    "## Policy Conditions",
-    "",
   ];
+  if (params.approvalResult) {
+    const diagnosticSuffix = params.approvalDiagnostic ? ` (${params.approvalDiagnostic})` : "";
+    lines.push(
+      `- Approval status: \`${params.approvalResult.approvalStatus}\` (provider: \`${params.approvalResult.provider}\`, branch protection recognition: \`${params.approvalResult.countsTowardBranchProtection}\`)${diagnosticSuffix}`,
+    );
+  }
+  lines.push("", "## Policy Conditions", "");
 
   if (params.evaluation.reasons.length === 0) {
     lines.push("All 8 policy conditions were satisfied.", "");
@@ -977,6 +1007,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       riskTier: null,
       evaluation: null,
       checksReport: null,
+      approvalResult: null,
     };
   }
 
@@ -1164,6 +1195,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     ...(codeEvidenceSatisfied !== undefined ? { codeEvidenceSatisfied } : {}),
   });
 
+  let checkRunUrl = "";
   try {
     const publication = await publishCheckRun(checksClient, {
       owner: repository.owner,
@@ -1190,6 +1222,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       },
     });
     evaluation = { ...evaluation, verdict: publication.verdict };
+    checkRunUrl = publication.htmlUrl;
   } catch (error) {
     let diagnostic = formatError(error);
     try {
@@ -1219,6 +1252,73 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     });
   }
 
+  const activeProviders = config.approval.providers.filter(
+    (provider): provider is Exclude<ApprovalProviderName, "none"> => provider !== "none",
+  );
+  let approvalResult: ApprovalResult = {
+    approvalStatus: "skipped_provider_none",
+    provider: "none",
+    headSha: evaluation.headSha,
+    countsTowardBranchProtection: "unknown",
+  };
+  let approvalDiagnostic: string | undefined;
+
+  if (activeProviders.length > 0) {
+    const dedicatedApprovalToken = getActionInput("approval-token", env);
+    const hasDedicatedToken = dedicatedApprovalToken.length > 0;
+    const approvalToken = dedicatedApprovalToken || token;
+    const resolvedEffort = APPROVAL_EFFORT_MAP[risk.effort];
+
+    try {
+      // shortcut: uses dedicated token + bot author attestation; upgrade to persisted review IDs when durable state lands
+      const approvalClient =
+        options.approvalClient ??
+        (options.createApprovalClient
+          ? options.createApprovalClient(approvalToken, { hasDedicatedToken })
+          : createOctokitApprovalClient(new Octokit({ auth: approvalToken }), {
+              isOwnedReview: hasDedicatedToken
+                ? (review) => review.author === DEFAULT_APPROVAL_AUTHOR
+                : () => false,
+            }));
+
+      for (const providerName of activeProviders) {
+        try {
+          const result = await publishPullRequestApproval(providerName, approvalClient, {
+            owner: repository.owner,
+            repo: repository.repo,
+            pullNumber: pullRequestNumber,
+            headSha: evaluation.headSha,
+            verdict: evaluation.verdict,
+            pathEligible: risk.canAutoApprove,
+            checkRunUrl,
+            resolvedEffort,
+          });
+          approvalResult = result;
+          if (result.approvalStatus !== "failed") {
+            approvalDiagnostic = undefined;
+            break;
+          }
+        } catch (error) {
+          approvalDiagnostic = formatError(error);
+          approvalResult = {
+            approvalStatus: "failed",
+            provider: providerName,
+            headSha: evaluation.headSha,
+            countsTowardBranchProtection: "unknown",
+          };
+        }
+      }
+    } catch (error) {
+      approvalDiagnostic = formatError(error);
+      approvalResult = {
+        approvalStatus: "failed",
+        provider: activeProviders[0] ?? "none",
+        headSha: evaluation.headSha,
+        countsTowardBranchProtection: "unknown",
+      };
+    }
+  }
+
   // Invariant: Allowlisted workflow_run completions trigger fresh Checks API collection.
   // Synthetic execution errors are not pushed on completion; observed checks determine the verdict.
   const checksReport = formatChecksReport(snapshot, {
@@ -1235,10 +1335,13 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     headSha: evaluation.headSha,
     risk,
     evaluation,
+    approvalResult,
+    ...(approvalDiagnostic !== undefined ? { approvalDiagnostic } : {}),
   });
 
   writeActionOutput("verdict", evaluation.verdict, env);
   writeActionOutput("summary", checksReport.output.summary, env);
+  writeActionOutput("approval-status", approvalResult.approvalStatus, env);
   appendStepSummary(report, env);
 
   const isBlockingVerdict =
@@ -1264,6 +1367,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     riskTier: risk,
     evaluation,
     checksReport,
+    approvalResult,
   };
 }
 
