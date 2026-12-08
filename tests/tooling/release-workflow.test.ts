@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -6,6 +7,16 @@ import { parse } from "yaml";
 const releaseWorkflowPath = fileURLToPath(
   new URL("../../.github/workflows/release.yml", import.meta.url),
 );
+
+interface WorkflowStep {
+  readonly id?: string;
+  readonly name?: string;
+  readonly if?: string;
+  readonly uses?: string;
+  readonly run?: string;
+  readonly env?: Record<string, string>;
+  readonly with?: Record<string, unknown>;
+}
 
 interface ReleaseWorkflow {
   readonly name?: string;
@@ -23,19 +34,30 @@ interface ReleaseWorkflow {
     };
   };
   readonly jobs?: {
-    readonly release?: {
+    readonly verify?: {
       readonly permissions?: Record<string, string>;
-      readonly steps?: ReadonlyArray<{
-        readonly id?: string;
-        readonly name?: string;
-        readonly if?: string;
-        readonly uses?: string;
-        readonly run?: string;
-        readonly env?: Record<string, string>;
-        readonly with?: Record<string, unknown>;
-      }>;
+      readonly outputs?: Record<string, string>;
+      readonly steps?: ReadonlyArray<WorkflowStep>;
+    };
+    readonly publish?: {
+      readonly needs?: string | readonly string[];
+      readonly if?: string;
+      readonly permissions?: Record<string, string>;
+      readonly steps?: ReadonlyArray<WorkflowStep>;
     };
   };
+}
+
+function runShellScript(script: string, env: Record<string, string>): boolean {
+  try {
+    execFileSync("bash", ["-c", script], {
+      env: { ...process.env, ...env },
+      stdio: "pipe",
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 describe("release workflow", () => {
@@ -49,43 +71,113 @@ describe("release workflow", () => {
     expect(inputs?.dry_run).toMatchObject({ required: false, type: "boolean", default: true });
   });
 
-  it("validates semver via env, verifies default branch and bundle smoke, and pins all external actions", () => {
+  it("validates semver and default branch in read-only verify job before publish job runs", () => {
     const workflow = parse(readFileSync(releaseWorkflowPath, "utf8")) as ReleaseWorkflow;
-    const job = workflow.jobs?.release;
-    const steps = job?.steps ?? [];
+    const verify = workflow.jobs?.verify;
+    const publish = workflow.jobs?.publish;
+    const verifySteps = verify?.steps ?? [];
+    const publishSteps = publish?.steps ?? [];
 
-    expect(job?.permissions).toEqual({ contents: "write" });
+    expect(verify?.permissions).toEqual({ contents: "read" });
+    expect(publish?.needs).toBe("verify");
+    expect(publish?.permissions).toEqual({ contents: "write" });
+    expect(publish?.if).toContain("inputs.dry_run != true");
+    expect(publish?.if).toContain(
+      "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
+    );
 
-    const semverStep = steps.find((step) => step.name === "Validate release version format");
+    const semverStep = verifySteps.find(
+      (step) => step.name === "Validate release version format and default branch ref",
+    );
     expect(semverStep?.env?.RELEASE_VERSION).toBe(["$", "{{ inputs.version }}"].join(""));
-    expect(semverStep?.run).toContain("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$");
+    expect(semverStep?.run).toBeDefined();
 
-    const checkoutIndex = steps.findIndex((step) => step.uses?.startsWith("actions/checkout"));
-    const assertIndex = steps.findIndex(
+    const script = semverStep?.run ?? "";
+    expect(
+      runShellScript(script, {
+        RELEASE_VERSION: "v0.1.0",
+        GITHUB_REF_NAME_VAL: "main",
+        DEFAULT_BRANCH: "main",
+      }),
+    ).toBe(true);
+    expect(
+      runShellScript(script, {
+        RELEASE_VERSION: "0.1.0",
+        GITHUB_REF_NAME_VAL: "main",
+        DEFAULT_BRANCH: "main",
+      }),
+    ).toBe(false);
+    expect(
+      runShellScript(script, {
+        RELEASE_VERSION: "v01.0.0",
+        GITHUB_REF_NAME_VAL: "main",
+        DEFAULT_BRANCH: "main",
+      }),
+    ).toBe(false);
+    expect(
+      runShellScript(script, {
+        RELEASE_VERSION: "v1.0.0-rc.1",
+        GITHUB_REF_NAME_VAL: "main",
+        DEFAULT_BRANCH: "main",
+      }),
+    ).toBe(false);
+    expect(
+      runShellScript(script, {
+        RELEASE_VERSION: "v0.1.0",
+        GITHUB_REF_NAME_VAL: "feature/untrusted",
+        DEFAULT_BRANCH: "main",
+      }),
+    ).toBe(false);
+
+    const checkoutIndex = verifySteps.findIndex((step) =>
+      step.uses?.startsWith("actions/checkout"),
+    );
+    const assertIndex = verifySteps.findIndex(
       (step) => step.name === "Assert trusted default branch checkout",
     );
     expect(checkoutIndex).toBeGreaterThan(-1);
     expect(assertIndex).toBe(checkoutIndex + 1);
-    expect(steps[assertIndex]?.run).toContain("bash scripts/assert-default-branch.sh");
+    expect(verifySteps[assertIndex]?.run).toContain("bash scripts/assert-default-branch.sh");
 
-    const buildVerifyStep = steps.find((step) => step.run?.includes("pnpm run test:build"));
+    const versionAlignStep = verifySteps.find(
+      (step) => step.name === "Verify release version matches package and engine versions",
+    );
+    expect(versionAlignStep?.run).toContain("package.json");
+    expect(versionAlignStep?.run).toContain("src/index.ts");
+
+    const buildVerifyStep = verifySteps.find((step) => step.run?.includes("pnpm run test:build"));
     expect(buildVerifyStep?.run).toContain("pnpm run typecheck");
     expect(buildVerifyStep?.run).toContain("pnpm run lint");
     expect(buildVerifyStep?.run).toContain("pnpm test");
 
-    const stageStep = steps.find((step) => step.id === "stage");
+    const stageStep = verifySteps.find((step) => step.id === "stage");
     expect(stageStep?.run).toContain("MERGE_VERDICT_DISABLE_AUTORUN=true");
     expect(stageStep?.run).toContain("action.yml");
     expect(stageStep?.run).toContain("dist/action.js");
+    expect(stageStep?.run).toContain("dist/action.js.map");
     expect(stageStep?.run).toContain("SHA256SUMS.txt");
+    expect(stageStep?.run).not.toContain("git init");
 
-    const publishStep = steps.find((step) => step.name === "Tag and publish GitHub Release");
-    expect(publishStep?.if).toBe(["$", "{{ inputs.dry_run != true }}"].join(""));
+    const checksumStep = publishSteps.find((step) => step.name === "Verify release checksums");
+    expect(checksumStep?.run).toContain("sha256sum -c SHA256SUMS.txt");
+
+    const publishStep = publishSteps.find(
+      (step) => step.name === "Tag default-branch commit and publish GitHub Release",
+    );
+    expect(publishStep?.env?.SOURCE_SHA).toBe(
+      ["$", "{{ needs.verify.outputs.source_sha }}"].join(""),
+    );
+    expect(publishStep?.run).toContain("gh release view");
     expect(publishStep?.run).toContain("gh release create");
+    expect(publishStep?.run).toContain("--target");
     expect(publishStep?.run).toContain("--verify-tag");
-    expect(publishStep?.run).not.toContain("git push origin main");
+    expect(publishStep?.run).not.toContain("git push");
+    expect(publishStep?.run).not.toContain("http.extraheader");
 
-    for (const step of steps) {
+    for (const step of [...verifySteps, ...publishSteps]) {
+      if (step.run) {
+        expect(step.run).not.toMatch(/\bgit\s+push\b/);
+      }
       if (step.uses && !step.uses.startsWith("./")) {
         expect(step.uses).toMatch(/@[a-f0-9]{40}(?:\s+#.*)?$/i);
       }
