@@ -2858,4 +2858,86 @@ None.`,
       ["HIGH", true, false],
     ]);
   });
+
+  it.each([
+    [
+      "withdrawal followed by neutral same-paragraph sentence",
+      "I withdraw this finding. Both paths enforce the same bounds.",
+    ],
+    [
+      "withdrawal followed by neutral paragraph",
+      "I withdraw this finding.\n\nBoth paths enforce the same bounds.",
+    ],
+    [
+      "withdrawal followed by negated defect explanation",
+      "I withdraw this finding. Empty input does not crash because the guard returns early.",
+    ],
+  ])("preserves retraction across neutral follow-ups (%s)", (_label, prose) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      `### 1. HIGH: Withdrawn with neutral explanation (${_label})`,
+      prose,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `neutral-followup-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.isResolved).toBe(true);
+  });
+
+  it.each([
+    [
+      "code removal defect report after tracing",
+      "The null check was removed after tracing the call path, so empty input crashes.",
+    ],
+    [
+      "withdrawal followed by ongoing defect assertion",
+      "I withdraw this finding. The writer still drops the null check.",
+    ],
+    [
+      "withdrawal followed by defect paragraph without still",
+      "I withdraw this finding.\n\nThe writer drops the null check.",
+    ],
+    [
+      "confirmed ok followed by caller failure without contrastive word",
+      "Confirmed OK. The caller fails on empty input.",
+    ],
+  ])("re-opens findings when code removal or ongoing defect follows (%s)", (_label, prose) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      `### 1. HIGH: Open defect (${_label})`,
+      prose,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `ongoing-defect-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(true);
+    expect(result.findings[0]?.isResolved).toBe(false);
+  });
 });

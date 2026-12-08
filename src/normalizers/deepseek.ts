@@ -58,12 +58,17 @@ const RETRACTION_PATTERNS: readonly RegExp[] = [
   /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:actually\s+)?no issue\s+(?:here|found)(?=[.!?;]|$)/i,
   /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:re-check:\s*)?no changes? required(?=[.!?;]|$)/i,
   /\bdropping this(?:\s+from)?\s+findings?\b/i,
-  /\bremoved after (?:tracing|re-?checking|verification|re-?reading)\b/i,
 ];
 const DISQUALIFYING_PREFIX =
   /(?:\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|cannot|can't|won't|would|wouldn't|could|couldn't|might|may|will|shall|should|shouldn't|if|unless|once|until)\b|'(?:d|ll)\b)/i;
 const TRAILING_CONTRAST =
   /\b(?:but|however|yet|although|though|while|except|unless|if|once|until|provided|assuming|when|nevertheless|nonetheless|regardless|still|that said|even so)\b/i;
+const CONTRASTIVE_REBUTTAL =
+  /^(?:[-*•]\s+)?(?:but|however|yet|although|though|except|unless|still|nevertheless|nonetheless|regardless|that said|even so|on the other hand|instead|otherwise|conversely)\b/i;
+const ONGOING_DEFECT_ASSERTION =
+  /\b(?:still\s+(?:drops?|fails?|crashes?|throws?|skips?|misses?|missing|allows?|accepts?|bypasses?|leaks?|exposes?|breaks?|broken|omits?|ignores?|lacks?|returns?|produces?|triggers?|remains?|needs?|requires?|is|are|has|have)\b|remains?\s+(?:open|blocking|unresolved|unfixed|broken|missing|vulnerable|unsafe|unchecked)|(?:is|are)\s+(?:still\s+)?(?:missing|broken|vulnerable|unsafe|unchecked|unhandled|unvalidated|blocking|unresolved|incorrect|wrong)|(?:drops?|skips?|omits?|lacks?|bypasses?|leaks?|exposes?|breaks?|crashes?|throws?|fails?)\b|unhandled\s+(?:error|exception|rejection|case)|missing\s+(?:a\s+|the\s+)?(?:null|bounds?|auth(?:orization)?|permission|validation|guard|check)|must\s+(?:be\s+)?fix(?:ed)?|needs?\s+(?:a\s+)?fix)\b/gi;
+const DEFECT_NEGATION_PREFIX =
+  /\b(?:not|never|no|without|don't|doesn't|didn't|cannot|can't|won't|prevents?|avoids?|guards?\s+against)\s+(?:\w+\s+)?$/i;
 
 type VerdictExtraction =
   | { readonly kind: "verdict"; readonly rawVerdict: RawVerdict }
@@ -642,6 +647,22 @@ function matchesStandaloneRetraction(prose: string): boolean {
   return false;
 }
 
+function assertsOngoingDefect(sentence: string): boolean {
+  if (CONTRASTIVE_REBUTTAL.test(sentence)) {
+    return true;
+  }
+  for (const match of sentence.matchAll(ONGOING_DEFECT_ASSERTION)) {
+    const prefix = sentence.slice(0, match.index);
+    const clausePrefix = prefix.slice(
+      Math.max(prefix.lastIndexOf(";"), prefix.lastIndexOf(",")) + 1,
+    );
+    if (!DEFECT_NEGATION_PREFIX.test(clausePrefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isRetractedFinding(
   entryLines: readonly string[],
   initialOwner: BulletOwner | null = null,
@@ -684,7 +705,11 @@ function isRetractedFinding(
       if (sentence.length === 0) {
         continue;
       }
-      retracted = matchesStandaloneRetraction(sentence);
+      if (matchesStandaloneRetraction(sentence)) {
+        retracted = true;
+      } else if (retracted && assertsOngoingDefect(sentence)) {
+        retracted = false;
+      }
     }
   };
 
