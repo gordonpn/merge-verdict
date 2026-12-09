@@ -21,7 +21,7 @@ inputs:
     description: "Optional comma- or newline-separated list of workflow_run names permitted to trigger evaluation (defaults to built-in names when omitted or blank)"
     required: false
   approval-token:
-    description: "Optional dedicated GitHub App installation token for submitting or dismissing formal PR approvals (defaults to github-token when omitted)"
+    description: "Optional dedicated GitHub App installation token for submitting or dismissing formal PR approvals (required for github_app; github_copilot can verify existing approvals using github-token)"
     required: false
 
 outputs:
@@ -32,7 +32,7 @@ outputs:
     description: "Markdown evaluation summary"
     value: ${{ steps.evaluate.outputs.summary }}
   approval-status:
-    description: "Approval provider outcome (submitted, verified_existing, requested_pending, skipped_by_policy, skipped_provider_none, failed)"
+    description: "Approval provider outcome (submitted, verified_existing, requested_pending, skipped_by_policy, skipped_provider_none, failed, not_run)"
     value: ${{ steps.evaluate.outputs.approval-status }}
 
 runs:

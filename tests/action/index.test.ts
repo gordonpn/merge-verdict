@@ -1,17 +1,20 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Octokit } from "@octokit/rest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type ActionRuntimeOptions,
   ALLOWED_WORKFLOW_RUN_NAMES,
   appendStepSummary,
+  createDefaultOctokitApprovalClient,
   runAction as executeAction,
   executeIfAutoRun,
   extractPullRequestNumber,
   getActionInput,
   isSelfTriggeredEvent,
   loadEventPayload,
+  MERGE_VERDICT_APPROVAL_BODY_PREFIX,
   type PullRequestCollector,
   parseAllowedWorkflowNames,
   parseBooleanInput,
@@ -3911,5 +3914,180 @@ describe("runAction end-to-end orchestration", () => {
       provider: "github_app",
       reviewId: 701,
     });
+    expect(multiClient.listReviews).toHaveBeenCalledTimes(2);
+    expect(multiClient.submitApproval).toHaveBeenCalledTimes(1);
+
+    // 8. Default Octokit client attests ownership via merge-verdict[bot] + approval body prefix
+    const attestedOctokit = new Octokit({ auth: "ghs_app_token" });
+    attestedOctokit.hook.wrap("request", async (_request, options) => {
+      expect(options.url).toContain("/reviews");
+      return {
+        status: 200,
+        url: "https://api.github.com/repos/gordonpn/merge-verdict/pulls/42/reviews",
+        headers: {},
+        data: [
+          {
+            id: 700,
+            user: { login: "merge-verdict[bot]" },
+            commit_id: headSha,
+            state: "APPROVED",
+            submitted_at: "2026-12-01T12:00:00Z",
+            body: `${MERGE_VERDICT_APPROVAL_BODY_PREFIX}${headSha}`,
+          },
+          {
+            id: 705,
+            user: { login: "merge-verdict[bot]" },
+            commit_id: headSha,
+            state: "APPROVED",
+            submitted_at: "2026-12-01T12:00:00Z",
+            body: "Unrelated bot review comment",
+          },
+          {
+            id: 706,
+            user: { login: "other-bot[bot]" },
+            commit_id: headSha,
+            state: "APPROVED",
+            submitted_at: "2026-12-01T12:00:00Z",
+            body: `${MERGE_VERDICT_APPROVAL_BODY_PREFIX}${headSha}`,
+          },
+        ],
+      } as never;
+    });
+    const attestedClient = createDefaultOctokitApprovalClient(attestedOctokit, true);
+    const listedReviews = await attestedClient.listReviews({
+      owner: "gordonpn",
+      repo: "merge-verdict",
+      pullNumber: 42,
+    });
+    expect(attestedClient.isOwnedReview(listedReviews[0] as ApprovalReview)).toBe(true);
+    expect(attestedClient.isOwnedReview(listedReviews[1] as ApprovalReview)).toBe(false);
+    expect(attestedClient.isOwnedReview(listedReviews[2] as ApprovalReview)).toBe(false);
+
+    const fallbackOctokitClient = createDefaultOctokitApprovalClient(
+      new Octokit({ auth: "token" }),
+      false,
+    );
+    expect(fallbackOctokitClient.isOwnedReview(listedReviews[0] as ApprovalReview)).toBe(false);
+
+    // 9. github_app without dedicated approval-token fails fast with diagnostic
+    const missingTokenRes = await runAction({
+      env: baseEnv(),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["docs/guide.md"],
+            policyContent: appPolicy,
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      now: fixedNow,
+    });
+    expect(missingTokenRes.verdict).toBe("PASS");
+    expect(missingTokenRes.approvalResult?.approvalStatus).toBe("failed");
+    expect(missingTokenRes.report).toContain("dedicated approval-token");
+
+    // 10. Returned failed status populates approvalDiagnostic
+    const returnedFailedClient = makeApprovalClientMock({
+      submitApproval: vi.fn<ApprovalClient["submitApproval"]>(async (target) => ({
+        id: 702,
+        author: "github-actions[bot]",
+        commitId: target.commitId,
+        state: "APPROVED",
+        submittedAt: "2026-12-01T12:02:00Z",
+      })),
+    });
+    const returnedFailedRes = await runAction({
+      env: baseEnv({ "INPUT_APPROVAL-TOKEN": "ghs_app_token" }),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["docs/guide.md"],
+            policyContent: appPolicy,
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      approvalClient: returnedFailedClient,
+      now: fixedNow,
+    });
+    expect(returnedFailedRes.approvalResult?.approvalStatus).toBe("failed");
+    expect(returnedFailedRes.report).toContain("Provider returned failed approval status");
+
+    // 11. Stale head SHA during non-PASS cleanup preserves newer head approvals
+    const staleCleanupClient = makeApprovalClientMock({
+      getHeadSha: vi.fn(async () => "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
+      listReviews: vi.fn(async () => [ownedApproval]),
+    });
+    const staleCleanupRes = await runAction({
+      env: baseEnv({ "INPUT_APPROVAL-TOKEN": "ghs_app_token" }),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["src/core.ts"],
+            policyContent: appPolicy,
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      approvalClient: staleCleanupClient,
+      now: fixedNow,
+    });
+    expect(staleCleanupRes.approvalResult?.approvalStatus).toBe("failed");
+    expect(staleCleanupClient.dismissReview).not.toHaveBeenCalled();
+
+    // 12. Policy switch to none with approval-token dismisses prior owned approval
+    const nonePolicyCleanupClient = makeApprovalClientMock({
+      listReviews: vi.fn(async () => [ownedApproval]),
+    });
+    const nonePolicyCleanupRes = await runAction({
+      env: baseEnv({ "INPUT_APPROVAL-TOKEN": "ghs_app_token" }),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["src/core.ts"],
+          }),
+        ),
+      },
+      checksClient: createChecksFixture().client,
+      createApprovalClient: () => nonePolicyCleanupClient,
+      now: fixedNow,
+      codeEvidenceSatisfied: true,
+    });
+    expect(nonePolicyCleanupRes.verdict).toBe("PASS");
+    expect(nonePolicyCleanupRes.approvalResult?.approvalStatus).toBe("skipped_by_policy");
+    expect(nonePolicyCleanupClient.dismissReview).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewId: 700 }),
+    );
+
+    // 13. Check publication failure dismisses prior owned approval before returning ERROR
+    const pubErrCleanupClient = makeApprovalClientMock({
+      listReviews: vi.fn(async () => [ownedApproval]),
+    });
+    const failingChecksClient: ChecksClient = {
+      ...createChecksFixture().client,
+      createCheckRun: vi.fn(async () => {
+        throw new Error("Checks API 500");
+      }),
+    };
+    const pubErrRes = await runAction({
+      env: baseEnv({ "INPUT_APPROVAL-TOKEN": "ghs_app_token" }),
+      collector: {
+        collectPullRequest: vi.fn().mockResolvedValue(
+          createPullRequestFixture({
+            changedFilePaths: ["docs/guide.md"],
+            policyContent: appPolicy,
+          }),
+        ),
+      },
+      checksClient: failingChecksClient,
+      approvalClient: pubErrCleanupClient,
+      now: fixedNow,
+    });
+    expect(pubErrRes.verdict).toBe("ERROR");
+    expect(pubErrCleanupClient.dismissReview).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewId: 700 }),
+    );
+    expect(readFileSync(outputFile, "utf8")).toContain("not_run");
   });
 });

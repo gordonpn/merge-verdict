@@ -169,11 +169,72 @@ export interface ActionRunResult {
   readonly approvalResult: ApprovalResult | null;
 }
 
+export const MERGE_VERDICT_APPROVAL_BODY_PREFIX = "Merge Verdict approved commit ";
+
 const APPROVAL_EFFORT_MAP: Readonly<Record<VerificationEffort, "Lite" | "Balanced" | "Max">> = {
   lite: "Lite",
   balanced: "Balanced",
   max: "Max",
 };
+
+/**
+ * Builds the default Octokit ApprovalClient and attests review ownership via
+ * both the dedicated App bot identity and Merge Verdict's approval body prefix.
+ */
+export function createDefaultOctokitApprovalClient(
+  octokit: Octokit,
+  hasDedicatedToken: boolean,
+): ApprovalClient {
+  const attestedReviewIds = new Set<number>();
+  const recordAttestedReview = (raw: unknown): void => {
+    const record = asRecord(raw);
+    if (record === null || typeof record.id !== "number") {
+      return;
+    }
+    const user = asRecord(record.user);
+    if (
+      user?.login === DEFAULT_APPROVAL_AUTHOR &&
+      typeof record.body === "string" &&
+      record.body.startsWith(MERGE_VERDICT_APPROVAL_BODY_PREFIX)
+    ) {
+      attestedReviewIds.add(record.id);
+    }
+  };
+
+  if (hasDedicatedToken) {
+    octokit.hook.after("request", (response) => {
+      const data: unknown = response.data;
+      if (Array.isArray(data)) {
+        for (const item of data) {
+          recordAttestedReview(item);
+        }
+      } else {
+        recordAttestedReview(data);
+      }
+    });
+  }
+
+  return createOctokitApprovalClient(octokit, {
+    // shortcut: uses dedicated token + bot author/body prefix attestation; upgrade to persisted review IDs when durable state lands
+    isOwnedReview: hasDedicatedToken ? (review) => attestedReviewIds.has(review.id) : () => false,
+  });
+}
+
+function createRuntimeApprovalClient(
+  tokenForClient: string,
+  hasDedicatedToken: boolean,
+  options: ActionRuntimeOptions,
+): ApprovalClient {
+  return (
+    options.approvalClient ??
+    (options.createApprovalClient
+      ? options.createApprovalClient(tokenForClient, { hasDedicatedToken })
+      : createDefaultOctokitApprovalClient(
+          new Octokit({ auth: tokenForClient }),
+          hasDedicatedToken,
+        ))
+  );
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -809,6 +870,7 @@ function failBeforeSnapshot(params: {
 
   writeActionOutput("verdict", "ERROR", params.env);
   writeActionOutput("summary", params.summary, params.env);
+  writeActionOutput("approval-status", "not_run", params.env);
   appendStepSummary(report, params.env);
   process.exitCode = 1;
 
@@ -992,6 +1054,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     ].join("\n");
     writeActionOutput("verdict", "SKIPPED_SELF_EVENT", env);
     writeActionOutput("summary", summary, env);
+    writeActionOutput("approval-status", "not_run", env);
     appendStepSummary(report, env);
     return {
       verdict: "SKIPPED_SELF_EVENT",
@@ -1195,6 +1258,15 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     ...(codeEvidenceSatisfied !== undefined ? { codeEvidenceSatisfied } : {}),
   });
 
+  const dedicatedApprovalToken = getActionInput("approval-token", env);
+  const hasDedicatedToken = dedicatedApprovalToken.length > 0;
+  const hasExplicitApprovalClient =
+    options.approvalClient !== undefined || options.createApprovalClient !== undefined;
+  const approvalToken = dedicatedApprovalToken || token;
+  const activeProviders = config.approval.providers.filter(
+    (provider): provider is Exclude<ApprovalProviderName, "none"> => provider !== "none",
+  );
+
   let checkRunUrl = "";
   try {
     const publication = await publishCheckRun(checksClient, {
@@ -1241,6 +1313,35 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
         `${diagnostic}; Blocking check publication also failed: ${formatError(invalidationError)}`,
       );
     }
+    if (hasDedicatedToken || (hasExplicitApprovalClient && activeProviders.length > 0)) {
+      try {
+        const cleanupClient = createRuntimeApprovalClient(
+          approvalToken,
+          hasDedicatedToken,
+          options,
+        );
+        const liveHeadSha = await cleanupClient.getHeadSha({
+          owner: repository.owner,
+          repo: repository.repo,
+          pullNumber: pullRequestNumber,
+        });
+        if (liveHeadSha === snapshot.headSha) {
+          await publishPullRequestApproval("none", cleanupClient, {
+            owner: repository.owner,
+            repo: repository.repo,
+            pullNumber: pullRequestNumber,
+            headSha: snapshot.headSha,
+            verdict: "ERROR",
+            pathEligible: false,
+            checkRunUrl: "",
+          });
+        }
+      } catch (cleanupError) {
+        diagnostic = sanitizeDiagnostic(
+          `${diagnostic}; Owned approval dismissal failed: ${formatError(cleanupError)}`,
+        );
+      }
+    }
     return failBeforeSnapshot({
       env,
       repository: repository.fullName,
@@ -1252,9 +1353,6 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     });
   }
 
-  const activeProviders = config.approval.providers.filter(
-    (provider): provider is Exclude<ApprovalProviderName, "none"> => provider !== "none",
-  );
   let approvalResult: ApprovalResult = {
     approvalStatus: "skipped_provider_none",
     provider: "none",
@@ -1264,55 +1362,111 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
   let approvalDiagnostic: string | undefined;
 
   if (activeProviders.length > 0) {
-    const dedicatedApprovalToken = getActionInput("approval-token", env);
-    const hasDedicatedToken = dedicatedApprovalToken.length > 0;
-    const approvalToken = dedicatedApprovalToken || token;
     const resolvedEffort = APPROVAL_EFFORT_MAP[risk.effort];
+    let approvalClient: ApprovalClient | undefined;
 
-    try {
-      // shortcut: uses dedicated token + bot author attestation; upgrade to persisted review IDs when durable state lands
-      const approvalClient =
-        options.approvalClient ??
-        (options.createApprovalClient
-          ? options.createApprovalClient(approvalToken, { hasDedicatedToken })
-          : createOctokitApprovalClient(new Octokit({ auth: approvalToken }), {
-              isOwnedReview: hasDedicatedToken
-                ? (review) => review.author === DEFAULT_APPROVAL_AUTHOR
-                : () => false,
-            }));
-
-      for (const providerName of activeProviders) {
-        try {
-          const result = await publishPullRequestApproval(providerName, approvalClient, {
-            owner: repository.owner,
-            repo: repository.repo,
-            pullNumber: pullRequestNumber,
-            headSha: evaluation.headSha,
-            verdict: evaluation.verdict,
-            pathEligible: risk.canAutoApprove,
-            checkRunUrl,
-            resolvedEffort,
-          });
-          approvalResult = result;
-          if (result.approvalStatus !== "failed") {
-            approvalDiagnostic = undefined;
-            break;
-          }
-        } catch (error) {
-          approvalDiagnostic = formatError(error);
+    for (const providerName of activeProviders) {
+      if (providerName === "github_app" && !hasDedicatedToken && !hasExplicitApprovalClient) {
+        const missingTokenNote =
+          "github_app: Provider requires a dedicated approval-token input; falling back to github-token is not supported.";
+        approvalDiagnostic = approvalDiagnostic
+          ? `${approvalDiagnostic}; ${missingTokenNote}`
+          : missingTokenNote;
+        approvalResult = {
+          approvalStatus: "failed",
+          provider: "github_app",
+          headSha: evaluation.headSha,
+          countsTowardBranchProtection: "unknown",
+        };
+        continue;
+      }
+      try {
+        approvalClient ??= createRuntimeApprovalClient(approvalToken, hasDedicatedToken, options);
+        const liveHeadSha = await approvalClient.getHeadSha({
+          owner: repository.owner,
+          repo: repository.repo,
+          pullNumber: pullRequestNumber,
+        });
+        if (liveHeadSha !== evaluation.headSha) {
+          const staleHeadNote = `${providerName}: Pull request head moved from ${evaluation.headSha} to ${liveHeadSha}; skipping approval update.`;
+          approvalDiagnostic = sanitizeDiagnostic(
+            approvalDiagnostic ? `${approvalDiagnostic}; ${staleHeadNote}` : staleHeadNote,
+          );
           approvalResult = {
             approvalStatus: "failed",
             provider: providerName,
             headSha: evaluation.headSha,
             countsTowardBranchProtection: "unknown",
           };
+          break;
         }
+        const result = await publishPullRequestApproval(providerName, approvalClient, {
+          owner: repository.owner,
+          repo: repository.repo,
+          pullNumber: pullRequestNumber,
+          headSha: evaluation.headSha,
+          verdict: evaluation.verdict,
+          pathEligible: risk.canAutoApprove,
+          checkRunUrl,
+          resolvedEffort,
+        });
+        approvalResult = result;
+        if (result.approvalStatus === "failed") {
+          const failedStatusNote = `${providerName}: Provider returned failed approval status.`;
+          approvalDiagnostic = approvalDiagnostic
+            ? `${approvalDiagnostic}; ${failedStatusNote}`
+            : failedStatusNote;
+        } else {
+          approvalDiagnostic = undefined;
+          break;
+        }
+      } catch (error) {
+        const errorNote = `${providerName}: ${formatError(error)}`;
+        approvalDiagnostic = sanitizeDiagnostic(
+          approvalDiagnostic ? `${approvalDiagnostic}; ${errorNote}` : errorNote,
+        );
+        approvalResult = {
+          approvalStatus: "failed",
+          provider: providerName,
+          headSha: evaluation.headSha,
+          countsTowardBranchProtection: "unknown",
+        };
+      }
+    }
+  } else if (hasDedicatedToken && (evaluation.verdict !== "PASS" || !risk.canAutoApprove)) {
+    try {
+      const cleanupClient = createRuntimeApprovalClient(approvalToken, hasDedicatedToken, options);
+      const liveHeadSha = await cleanupClient.getHeadSha({
+        owner: repository.owner,
+        repo: repository.repo,
+        pullNumber: pullRequestNumber,
+      });
+      if (liveHeadSha === evaluation.headSha) {
+        approvalResult = await publishPullRequestApproval("none", cleanupClient, {
+          owner: repository.owner,
+          repo: repository.repo,
+          pullNumber: pullRequestNumber,
+          headSha: evaluation.headSha,
+          verdict: evaluation.verdict,
+          pathEligible: risk.canAutoApprove,
+          checkRunUrl,
+        });
+      } else {
+        approvalDiagnostic = sanitizeDiagnostic(
+          `none: Pull request head moved from ${evaluation.headSha} to ${liveHeadSha}; skipping approval cleanup.`,
+        );
+        approvalResult = {
+          approvalStatus: "failed",
+          provider: "none",
+          headSha: evaluation.headSha,
+          countsTowardBranchProtection: "unknown",
+        };
       }
     } catch (error) {
       approvalDiagnostic = formatError(error);
       approvalResult = {
         approvalStatus: "failed",
-        provider: activeProviders[0] ?? "none",
+        provider: "none",
         headSha: evaluation.headSha,
         countsTowardBranchProtection: "unknown",
       };
