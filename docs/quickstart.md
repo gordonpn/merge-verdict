@@ -43,7 +43,7 @@ Common `required_reviewers` IDs: `coderabbitai`, `sourcery-ai`, `chatgpt-codex-c
 
 ## Step 2: Add `.github/workflows/merge-verdict.yml`
 
-Create `.github/workflows/merge-verdict.yml` on your default branch so PR commits, reviews, comments, check runs, and CI workflow completions re-evaluate the PR head immediately (invalidating any prior passing verdict when new commits or review feedback arrive).
+Create `.github/workflows/merge-verdict.yml` on your default branch so PR commits, reviews, comments, check runs, and CI workflow completions start a new evaluation of the PR head. A prior passing verdict stays visible until that evaluation publishes its result.
 
 ### Option A: Reusable Workflow Caller (recommended once `#314` / `#315` are released)
 
@@ -80,10 +80,14 @@ permissions:
   issues: read
   actions: read
 
+concurrency:
+  group: merge-verdict-${{ github.event.pull_request.head.sha || github.event.check_run.head_sha || github.event.workflow_run.head_sha || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
-  merge-verdict:
+  merge-verdict-caller:
     # Replace <release-sha> with the 40-char commit SHA of an available release tag (#314).
-    # Reusable workflow serializes its evaluate job per resolved head SHA via concurrency group.
+    # Reusable workflow also serializes its evaluate job per resolved head SHA via concurrency group.
     uses: gordonpn/merge-verdict/.github/workflows/reusable-merge-verdict.yml@<release-sha>
     with:
       allowed_workflows: "CI,CodeQL"
@@ -134,7 +138,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  merge-verdict:
+  merge-verdict-runner:
+    name: runner / merge-verdict
     if: >-
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.pull_requests != null &&
@@ -146,6 +151,11 @@ jobs:
        github.event.issue.pull_request != null)
     runs-on: ubuntu-latest
     steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24.11.0
+
       - name: Run Merge Verdict
         # Replace <release-sha> with the full 40-char commit SHA of an available release tag (#314).
         uses: gordonpn/merge-verdict@<release-sha>
@@ -157,7 +167,8 @@ jobs:
           allowed-workflows: "CI,CodeQL"
 ```
 
-- **Pinning, concurrency, and non-PR filtering**: Always pin Merge Verdict references to a full 40-character commit SHA (`<release-sha>`). Leaving `pull_request_number` empty on non-`workflow_dispatch` events lets `runAction` resolve the PR automatically from the triggering event payload. The job-level `if:` condition skips non-PR `workflow_run`, `check_run`, and plain issue comment events, while `concurrency:` prevents overlapping runs from publishing out-of-order checks.
+- **Pinning, concurrency, and non-PR filtering**: Always pin Merge Verdict references to a full 40-character commit SHA (`<release-sha>`). Leaving `pull_request_number` empty on non-`workflow_dispatch` events lets `runAction` resolve the PR automatically from the triggering event payload. The job-level `if:` condition skips non-PR `workflow_run`, `check_run`, and plain issue comment events, while `concurrency:` prevents overlapping runs from publishing out-of-order checks. Note that using a distinct job name (`runner / merge-verdict`) keeps the GitHub Actions job check separate from the `merge-verdict` gate check published via Checks API.
+- **Event limits and skipped comment events**: Bot-authored `issue_comment` and `pull_request_review_comment` events are skipped and do not re-evaluate the PR, and resolving or unresolving a GitHub review thread does not trigger GitHub Actions workflows. The previous `merge-verdict` check on the head SHA stays visible until a collaborator (`OWNER`, `MEMBER`, or `COLLABORATOR`) posts a comment, manually runs `workflow_dispatch`, or triggers a refresh via the optional webhook relay ([Deployment Guide](deployment.md)).
 - **Permissions and fork PRs**: Declare least-privilege `GITHUB_TOKEN` permissions (`contents: read`, `pull-requests: read`, `checks: write`, `statuses: read`, `issues: read`, `actions: read`). Grant `pull-requests: write` (or supply a dedicated App token) only when enabling automated `APPROVE` reviews (`github_copilot` or `github_app`). For PRs from external forks, `pull_request` receives a read-only token, so refresh verdicts via a maintainer `issue_comment`, `workflow_dispatch`, or the optional webhook relay ([Deployment Guide](deployment.md)).
 
 ## Step 3: Advisory-to-Required Rollout
@@ -167,16 +178,17 @@ jobs:
 3. **Require `merge-verdict`, verify its publisher identity, and require conversation resolution**: In repository **Settings -> Branches** (or **Rules -> Rulesets**) for your default branch:
    - Enable **Require status checks to pass before merging**, add `merge-verdict` as a required check, and explicitly select/validate the intended source App (GitHub Actions or your dedicated Merge Verdict App) so an unintended same-named check cannot satisfy the gate.
    - Enable **Require conversation resolution before merging** as an independent platform-level safeguard against evaluation races.
-4. **Enable automated endorsement when ready**: Once advisory checks look right and [#307](https://github.com/gordonpn/merge-verdict/issues/307) is merged to wire runtime approval dispatch (`approval-token`), configure `github_copilot` or `github_app` alongside the required token/secret wiring (`none` is intended only for advisory rollout or explicitly human-reviewed risk tiers). Changing `approval.providers` without updating token/runtime wiring will not emit formal approvals. See [Approval Providers](approval-providers.md), [Deployment Guide](deployment.md), and [ADR 0002](adr/0002-authoritative-status-check-vs-pr-approval.md).
+4. **Enable automated endorsement when ready**: Setting `approval.providers` to `github_copilot` or `github_app` in `.github/merge-verdict.yml` does **not** emit formal PR approvals through the caller templates above by itself; separate approval-provider runtime and token integration ([#307](https://github.com/gordonpn/merge-verdict/issues/307) and [Approval Providers](approval-providers.md)) is required while advisory check gating remains active (`none` is intended only for advisory rollout or explicitly human-reviewed risk tiers). See [Approval Providers](approval-providers.md), [Deployment Guide](deployment.md), and [ADR 0002](adr/0002-authoritative-status-check-vs-pr-approval.md).
 
 ## Troubleshooting
 
-| Symptom / Verdict                       | Cause                                                                                                                                                                                       | Fix                                                                                                                                                                                                                     |
-| :-------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SKIPPED_SELF_EVENT` on `workflow_run`  | Triggering workflow name is missing from `allowed_workflows` (reusable workflow) or `allowed-workflows` (action input), or the event came from a self-bot, unlisted bot, or fork PR review. | Add the exact `name:` of your CI or reviewer workflow to both `on.workflow_run.workflows` and `allowed_workflows` / `allowed-workflows`. For fork PRs, refresh via a maintainer `issue_comment` or `workflow_dispatch`. |
-| `STALE` or `PENDING` (stale reviewer)   | A required reviewer only evaluated an older commit, or the PR head changed during evaluation.                                                                                               | Wait for or re-trigger the reviewer on the current `pull_request.head.sha`. If a race caused `STALE`, re-run the `merge-verdict` workflow or post a maintainer comment to refresh.                                      |
-| `RATE_LIMITED`                          | An external automated reviewer hit its usage quota on the head commit.                                                                                                                      | Wait for the cooldown, or set `allow_advisory_exemptions: true` with `rate_limit_timeout_minutes` (and optional `long_window_rate_limit_timeout_minutes`), or post a head-SHA-pinned maintainer waiver below.           |
-| Blocked by rate limit or false positive | Need a one-commit override without weakening base-branch policy.                                                                                                                            | Post a maintainer waiver comment on the PR, then re-run evaluation if needed.                                                                                                                                           |
+| Symptom / Verdict                       | Cause                                                                                                                                                                                       | Fix                                                                                                                                                                                                                                 |
+| :-------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Check missing or stuck on a fork PR     | `pull_request` workflows for external forks receive a read-only `GITHUB_TOKEN` and cannot publish the `merge-verdict` check.                                                                | After each new commit on a fork PR, refresh the verdict via a collaborator `issue_comment`, manual `workflow_dispatch`, or the optional webhook relay ([Deployment Guide](deployment.md)).                                          |
+| `SKIPPED_SELF_EVENT` on `workflow_run`  | Triggering workflow name is missing from `allowed_workflows` (reusable workflow) or `allowed-workflows` (action input), or the event came from a self-bot, unlisted bot, or fork PR review. | Add the exact `name:` of your CI or reviewer workflow to both `on.workflow_run.workflows` and `allowed_workflows` / `allowed-workflows`. For fork PRs, refresh via a maintainer `issue_comment` or `workflow_dispatch`.             |
+| `STALE` or `PENDING` (stale reviewer)   | A required reviewer only evaluated an older commit, or the PR head changed during evaluation.                                                                                               | Wait for or re-trigger the reviewer on the current `pull_request.head.sha`. If a race caused `STALE`, re-run the `merge-verdict` workflow or post a maintainer comment to refresh.                                                  |
+| `RATE_LIMITED`                          | An external automated reviewer hit its usage quota on the head commit.                                                                                                                      | Configure `allow_advisory_exemptions: true` with `rate_limit_timeout_minutes` (plus optional `long_window_rate_limit_timeout_minutes`) and trigger a fresh evaluation once the cooldown expires, or post a maintainer waiver below. |
+| Blocked by rate limit or false positive | Need a one-commit override without weakening base-branch policy.                                                                                                                            | Post a maintainer waiver comment on the PR, then re-run evaluation if needed.                                                                                                                                                       |
 
 ### Maintainer Waiver Commands
 
