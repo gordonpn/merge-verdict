@@ -193,6 +193,12 @@ describe("release workflow", () => {
     expect(publishStep?.run).toContain("--verify-tag");
     expect(publishStep?.run).toContain("sha256sum -c SHA256SUMS.txt");
     expect(publishStep?.run).toContain(
+      ["git show ", '"', "$", "{RELEASE_VERSION}:SHA256SUMS.txt", '"'].join(""),
+    );
+    expect(publishStep?.run).toContain(
+      ["git show ", '"', "$", "{RELEASE_VERSION}:", "$", "{filename}", '"'].join(""),
+    );
+    expect(publishStep?.run).toContain(
       ["git push origin ", '"refs/tags/', "$", '{RELEASE_VERSION}"'].join(""),
     );
     expect(publishStep?.run).not.toContain("git init");
