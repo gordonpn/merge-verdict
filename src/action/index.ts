@@ -8,6 +8,7 @@ import {
 } from "../collector/github-collector.js";
 import { DEFAULT_CONFIG_FILE_PATH, parseConfig } from "../config/loader.js";
 import { VERSION } from "../index.js";
+import type { VerificationEffort } from "../models/config.js";
 import type { ReviewSnapshot } from "../models/snapshot.js";
 import {
   buildReviewSnapshotFromPullRequest,
@@ -17,6 +18,11 @@ import { evaluatePolicy, type PolicyEvaluation, type PolicyVerdict } from "../po
 import { checkIssueLinks } from "../policy/issue-links.js";
 import { evaluateRiskTier, type RiskTierEvaluation } from "../policy/risk-tier.js";
 import { parseMaintainerWaivers } from "../policy/waivers.js";
+import type {
+  ApprovalClient,
+  ApprovalProviderName,
+  ApprovalResult,
+} from "../publisher/approval-provider.js";
 import {
   type ChecksClient,
   createOctokitChecksClient,
@@ -24,6 +30,11 @@ import {
   publishErrorCheckRun,
 } from "../publisher/checks-api.js";
 import { type ChecksReport, formatChecksReport } from "../publisher/checks-formatter.js";
+import {
+  createOctokitApprovalClient,
+  DEFAULT_APPROVAL_AUTHOR,
+  publishPullRequestApproval,
+} from "../publisher/pr-review.js";
 
 /**
  * Bot identities that Merge Verdict ignores to prevent self-triggering loops.
@@ -124,6 +135,11 @@ export interface ActionRuntimeOptions {
   readonly collector?: PullRequestCollector;
   readonly checksClient?: ChecksClient;
   readonly createChecksClient?: (token: string) => ChecksClient;
+  readonly approvalClient?: ApprovalClient;
+  readonly createApprovalClient?: (
+    token: string,
+    options: { readonly hasDedicatedToken: boolean },
+  ) => ApprovalClient;
   readonly createCollector?: (token: string) => PullRequestCollector;
   readonly now?: () => Date;
   readonly normalizers?: readonly ReviewerNormalizer[];
@@ -150,6 +166,72 @@ export interface ActionRunResult {
   readonly riskTier: RiskTierEvaluation | null;
   readonly evaluation: PolicyEvaluation | null;
   readonly checksReport: ChecksReport | null;
+  readonly approvalResult: ApprovalResult | null;
+}
+
+export const MERGE_VERDICT_APPROVAL_BODY_PREFIX = "Merge Verdict approved commit ";
+
+const APPROVAL_EFFORT_MAP: Readonly<Record<VerificationEffort, "Lite" | "Balanced" | "Max">> = {
+  lite: "Lite",
+  balanced: "Balanced",
+  max: "Max",
+};
+
+/**
+ * Builds the default Octokit ApprovalClient and attests review ownership via
+ * both the dedicated App bot identity and Merge Verdict's approval body prefix.
+ */
+export function createDefaultOctokitApprovalClient(
+  octokit: Octokit,
+  _hasDedicatedToken?: boolean,
+): ApprovalClient {
+  const attestedReviewIds = new Set<number>();
+  const recordAttestedReview = (raw: unknown): void => {
+    const record = asRecord(raw);
+    if (record === null || typeof record.id !== "number") {
+      return;
+    }
+    const user = asRecord(record.user);
+    if (
+      user?.login === DEFAULT_APPROVAL_AUTHOR &&
+      typeof record.body === "string" &&
+      record.body.startsWith(MERGE_VERDICT_APPROVAL_BODY_PREFIX)
+    ) {
+      attestedReviewIds.add(record.id);
+    }
+  };
+
+  octokit.hook.after("request", (response) => {
+    const data: unknown = response.data;
+    if (Array.isArray(data)) {
+      for (const item of data) {
+        recordAttestedReview(item);
+      }
+    } else {
+      recordAttestedReview(data);
+    }
+  });
+
+  return createOctokitApprovalClient(octokit, {
+    // shortcut: uses bot author + body prefix attestation regardless of token input; upgrade to persisted review IDs when durable state lands
+    isOwnedReview: (review) => attestedReviewIds.has(review.id),
+  });
+}
+
+function createRuntimeApprovalClient(
+  tokenForClient: string,
+  hasDedicatedToken: boolean,
+  options: ActionRuntimeOptions,
+): ApprovalClient {
+  return (
+    options.approvalClient ??
+    (options.createApprovalClient
+      ? options.createApprovalClient(tokenForClient, { hasDedicatedToken })
+      : createDefaultOctokitApprovalClient(
+          new Octokit({ auth: tokenForClient }),
+          hasDedicatedToken,
+        ))
+  );
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -786,6 +868,7 @@ function failBeforeSnapshot(params: {
 
   writeActionOutput("verdict", "ERROR", params.env);
   writeActionOutput("summary", params.summary, params.env);
+  writeActionOutput("approval-status", "not_run", params.env);
   appendStepSummary(report, params.env);
   process.exitCode = 1;
 
@@ -803,6 +886,7 @@ function failBeforeSnapshot(params: {
     riskTier: null,
     evaluation: null,
     checksReport: null,
+    approvalResult: null,
   };
 }
 
@@ -813,6 +897,8 @@ function appendMetadataFooter(params: {
   readonly headSha: string;
   readonly risk: RiskTierEvaluation;
   readonly evaluation: PolicyEvaluation;
+  readonly approvalResult?: ApprovalResult;
+  readonly approvalDiagnostic?: string;
 }): string {
   const lines: string[] = [
     params.baseText.trimEnd(),
@@ -824,10 +910,14 @@ function appendMetadataFooter(params: {
     `- Base policy revision: \`${params.policyVersion}\``,
     `- Policy path: \`${params.configPath}\``,
     `- Path risk tier: \`${params.risk.tier ?? "baseline"}\` (effort: \`${params.risk.effort}\`, automated approval: \`${params.risk.automatedApproval}\`, human review required: \`${String(params.risk.requiresHumanReview)}\`, auto-approve eligible: \`${String(params.risk.canAutoApprove)}\`)`,
-    "",
-    "## Policy Conditions",
-    "",
   ];
+  if (params.approvalResult) {
+    const diagnosticSuffix = params.approvalDiagnostic ? ` (${params.approvalDiagnostic})` : "";
+    lines.push(
+      `- Approval status: \`${params.approvalResult.approvalStatus}\` (provider: \`${params.approvalResult.provider}\`, branch protection recognition: \`${params.approvalResult.countsTowardBranchProtection}\`)${diagnosticSuffix}`,
+    );
+  }
+  lines.push("", "## Policy Conditions", "");
 
   if (params.evaluation.reasons.length === 0) {
     lines.push("All 8 policy conditions were satisfied.", "");
@@ -962,6 +1052,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     ].join("\n");
     writeActionOutput("verdict", "SKIPPED_SELF_EVENT", env);
     writeActionOutput("summary", summary, env);
+    writeActionOutput("approval-status", "not_run", env);
     appendStepSummary(report, env);
     return {
       verdict: "SKIPPED_SELF_EVENT",
@@ -977,6 +1068,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       riskTier: null,
       evaluation: null,
       checksReport: null,
+      approvalResult: null,
     };
   }
 
@@ -1164,6 +1256,14 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     ...(codeEvidenceSatisfied !== undefined ? { codeEvidenceSatisfied } : {}),
   });
 
+  const dedicatedApprovalToken = getActionInput("approval-token", env);
+  const hasDedicatedToken = dedicatedApprovalToken.length > 0;
+  const approvalToken = dedicatedApprovalToken || token;
+  const activeProviders = config.approval.providers.filter(
+    (provider): provider is Exclude<ApprovalProviderName, "none"> => provider !== "none",
+  );
+
+  let checkRunUrl = "";
   try {
     const publication = await publishCheckRun(checksClient, {
       owner: repository.owner,
@@ -1190,6 +1290,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       },
     });
     evaluation = { ...evaluation, verdict: publication.verdict };
+    checkRunUrl = publication.htmlUrl;
   } catch (error) {
     let diagnostic = formatError(error);
     try {
@@ -1208,6 +1309,35 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
         `${diagnostic}; Blocking check publication also failed: ${formatError(invalidationError)}`,
       );
     }
+    if (hasDedicatedToken || activeProviders.length > 0) {
+      try {
+        const cleanupClient = createRuntimeApprovalClient(
+          approvalToken,
+          hasDedicatedToken,
+          options,
+        );
+        const liveHeadSha = await cleanupClient.getHeadSha({
+          owner: repository.owner,
+          repo: repository.repo,
+          pullNumber: pullRequestNumber,
+        });
+        if (liveHeadSha === snapshot.headSha) {
+          await publishPullRequestApproval("none", cleanupClient, {
+            owner: repository.owner,
+            repo: repository.repo,
+            pullNumber: pullRequestNumber,
+            headSha: snapshot.headSha,
+            verdict: "ERROR",
+            pathEligible: false,
+            checkRunUrl: "",
+          });
+        }
+      } catch (cleanupError) {
+        diagnostic = sanitizeDiagnostic(
+          `${diagnostic}; Owned approval dismissal failed: ${formatError(cleanupError)}`,
+        );
+      }
+    }
     return failBeforeSnapshot({
       env,
       repository: repository.fullName,
@@ -1217,6 +1347,115 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
       summary: `ERROR: Check publication failed (${diagnostic}).`,
       diagnostic,
     });
+  }
+
+  let approvalResult: ApprovalResult = {
+    approvalStatus: "skipped_provider_none",
+    provider: "none",
+    headSha: evaluation.headSha,
+    countsTowardBranchProtection: "unknown",
+  };
+  let approvalDiagnostic: string | undefined;
+
+  if (activeProviders.length > 0) {
+    const resolvedEffort = APPROVAL_EFFORT_MAP[risk.effort];
+
+    for (const providerName of activeProviders) {
+      try {
+        const approvalClient = createRuntimeApprovalClient(
+          approvalToken,
+          hasDedicatedToken,
+          options,
+        );
+        const liveHeadSha = await approvalClient.getHeadSha({
+          owner: repository.owner,
+          repo: repository.repo,
+          pullNumber: pullRequestNumber,
+        });
+        if (liveHeadSha !== evaluation.headSha) {
+          const staleHeadNote = `${providerName}: Pull request head moved from ${evaluation.headSha} to ${liveHeadSha}; skipping approval update.`;
+          approvalDiagnostic = sanitizeDiagnostic(
+            approvalDiagnostic ? `${approvalDiagnostic}; ${staleHeadNote}` : staleHeadNote,
+          );
+          approvalResult = {
+            approvalStatus: "failed",
+            provider: providerName,
+            headSha: evaluation.headSha,
+            countsTowardBranchProtection: "unknown",
+          };
+          break;
+        }
+        const result = await publishPullRequestApproval(providerName, approvalClient, {
+          owner: repository.owner,
+          repo: repository.repo,
+          pullNumber: pullRequestNumber,
+          headSha: evaluation.headSha,
+          verdict: evaluation.verdict,
+          pathEligible: risk.canAutoApprove,
+          checkRunUrl,
+          resolvedEffort,
+        });
+        approvalResult = result;
+        if (result.approvalStatus === "failed") {
+          const failedStatusNote = `${providerName}: Provider returned failed approval status.`;
+          approvalDiagnostic = approvalDiagnostic
+            ? `${approvalDiagnostic}; ${failedStatusNote}`
+            : failedStatusNote;
+        } else {
+          approvalDiagnostic = undefined;
+          break;
+        }
+      } catch (error) {
+        const errorNote = `${providerName}: ${formatError(error)}`;
+        approvalDiagnostic = sanitizeDiagnostic(
+          approvalDiagnostic ? `${approvalDiagnostic}; ${errorNote}` : errorNote,
+        );
+        approvalResult = {
+          approvalStatus: "failed",
+          provider: providerName,
+          headSha: evaluation.headSha,
+          countsTowardBranchProtection: "unknown",
+        };
+      }
+    }
+  } else if (hasDedicatedToken && (evaluation.verdict !== "PASS" || !risk.canAutoApprove)) {
+    try {
+      const cleanupClient = createRuntimeApprovalClient(approvalToken, hasDedicatedToken, options);
+      const liveHeadSha = await cleanupClient.getHeadSha({
+        owner: repository.owner,
+        repo: repository.repo,
+        pullNumber: pullRequestNumber,
+      });
+      if (liveHeadSha === evaluation.headSha) {
+        approvalResult = await publishPullRequestApproval("none", cleanupClient, {
+          owner: repository.owner,
+          repo: repository.repo,
+          pullNumber: pullRequestNumber,
+          headSha: evaluation.headSha,
+          verdict: evaluation.verdict,
+          pathEligible: risk.canAutoApprove,
+          checkRunUrl,
+        });
+      } else {
+        approvalDiagnostic = sanitizeDiagnostic(
+          `none: Pull request head moved from ${evaluation.headSha} to ${liveHeadSha}; skipping approval cleanup.`,
+        );
+        approvalResult = {
+          approvalStatus: "failed",
+          provider: "none",
+          headSha: evaluation.headSha,
+          countsTowardBranchProtection: "unknown",
+        };
+      }
+    } catch (error) {
+      approvalDiagnostic = formatError(error);
+      approvalResult = {
+        approvalStatus: "failed",
+        provider: "none",
+        headSha: evaluation.headSha,
+        countsTowardBranchProtection: "unknown",
+      };
+    }
   }
 
   // Invariant: Allowlisted workflow_run completions trigger fresh Checks API collection.
@@ -1235,10 +1474,13 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     headSha: evaluation.headSha,
     risk,
     evaluation,
+    approvalResult,
+    ...(approvalDiagnostic !== undefined ? { approvalDiagnostic } : {}),
   });
 
   writeActionOutput("verdict", evaluation.verdict, env);
   writeActionOutput("summary", checksReport.output.summary, env);
+  writeActionOutput("approval-status", approvalResult.approvalStatus, env);
   appendStepSummary(report, env);
 
   const isBlockingVerdict =
@@ -1264,6 +1506,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
     riskTier: risk,
     evaluation,
     checksReport,
+    approvalResult,
   };
 }
 

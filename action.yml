@@ -20,6 +20,9 @@ inputs:
   allowed-workflows:
     description: "Optional comma- or newline-separated list of workflow_run names permitted to trigger evaluation (defaults to built-in names when omitted or blank)"
     required: false
+  approval-token:
+    description: "Optional dedicated GitHub App installation token for submitting or dismissing formal PR approvals (defaults to github-token when omitted)"
+    required: false
 
 outputs:
   verdict:
@@ -28,6 +31,9 @@ outputs:
   summary:
     description: "Markdown evaluation summary"
     value: ${{ steps.evaluate.outputs.summary }}
+  approval-status:
+    description: "Approval provider outcome (submitted, verified_existing, requested_pending, skipped_by_policy, skipped_provider_none, failed, not_run)"
+    value: ${{ steps.evaluate.outputs.approval-status }}
 
 runs:
   using: "composite"
@@ -37,6 +43,7 @@ runs:
       shell: bash
       env:
         INPUT_GITHUB-TOKEN: ${{ inputs.github-token }}
+        INPUT_APPROVAL-TOKEN: ${{ inputs.approval-token }}
         INPUT_CONFIG-PATH: ${{ inputs.config-path }}
         INPUT_FAIL-FAST: ${{ inputs.fail-fast }}
         INPUT_PULL-REQUEST-NUMBER: ${{ inputs.pull-request-number }}
