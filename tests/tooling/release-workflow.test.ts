@@ -212,6 +212,14 @@ describe("release workflow", () => {
     expect(publishStep?.run).toContain("checksum lists unexpected file");
     expect(publishStep?.run).toContain("checksum digest");
     expect(publishStep?.run).toContain("does not match the rebuild");
+    expect(publishStep?.run).toContain("Unable to look up tag");
+    expect(publishStep?.run).toContain("Unable to check GitHub Release");
+    expect(publishStep?.run).toContain("release not found");
+    expect(publishStep?.run).toContain("+refs/tags/");
+    expect(publishStep?.run).not.toContain(["git fetch --no-tags origin ", '"refs/tags/'].join(""));
+    const existingTag = publishSteps.find((step) => step.id === "existing-tag");
+    expect(existingTag?.run).toContain("Unable to look up tag");
+    expect(existingTag?.run).toContain('"$lookup_rc" -ne 2');
     expect(publishStep?.env?.EXPECTED_BUNDLE_SHA256).toBeUndefined();
     expect(publishStep?.run).not.toContain("expected default-branch SHA");
     expect(publishStep?.run).toContain(
@@ -304,13 +312,24 @@ describe("release workflow", () => {
       readonly actionBytes: string;
       readonly baseSha: string;
       readonly movedSha: string;
+      readonly detectStatus: number | null;
+      readonly detectStdout: string;
+      readonly detectOutput: string;
     }
+
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const detectScript =
+      workflow.jobs?.publish?.steps?.find((step) => step.id === "existing-tag")?.run ?? "";
+    expect(detectScript).toContain('"$lookup_rc" -ne 2');
 
     const attempt = (options: {
       readonly parent: "base" | "moved";
       readonly sumsBody: string;
       readonly files: ReadonlyArray<{ readonly path: string; readonly content: string }>;
       readonly rebuiltBundle?: string;
+      readonly lsRemote?: "ok" | "missing" | "error";
+      readonly releaseView?: "missing" | "error";
+      readonly divergeLocalTag?: boolean;
     }): Attempt => {
       const tempDir = mkdtempSync(join(tmpdir(), "merge-verdict-release-"));
       try {
@@ -335,6 +354,12 @@ describe("release workflow", () => {
         );
         chmodSync(ghStub, 0o755);
         chmodSync(pnpmStub, 0o755);
+        const gitStub = join(binDir, "git");
+        copyFileSync(
+          fileURLToPath(new URL("../fixtures/release/git-stub.sh", import.meta.url)),
+          gitStub,
+        );
+        chmodSync(gitStub, 0o755);
         runGit(tempDir, ["init", "--bare", "-b", "main", origin]);
         runGit(tempDir, ["init", "-b", "main", seed]);
         runGit(seed, ["config", "core.autocrlf", "false"]);
@@ -360,6 +385,25 @@ describe("release workflow", () => {
         runGit(tempDir, ["clone", origin, work]);
         runGit(work, ["config", "core.autocrlf", "false"]);
         runGit(work, ["config", "core.attributesFile", "/dev/null"]);
+        if (options.divergeLocalTag === true) {
+          runGit(work, ["tag", "-d", version]);
+          runGit(work, ["tag", "-a", version, "-m", "local divergence", movedSha]);
+        }
+        const detectOutputPath = join(tempDir, "detect-output.txt");
+        writeFileSync(detectOutputPath, "");
+        const detected = spawnSync("bash", ["-euo", "pipefail", "-c", detectScript], {
+          cwd: work,
+          encoding: "utf8",
+          env: {
+            ...gitEnv,
+            PATH: `${binDir}:${process.env.PATH ?? ""}`,
+            RELEASE_VERSION: version,
+            GITHUB_OUTPUT: detectOutputPath,
+            STUB_GIT_LS_REMOTE: options.lsRemote ?? "ok",
+            STUB_REAL_GIT: realGit,
+          },
+        });
+        const detectOutput = readFileSync(detectOutputPath, "utf8");
         writeReleaseTree(
           stageDir,
           [
@@ -385,6 +429,9 @@ describe("release workflow", () => {
             STAGE_DIR: stageDir,
             RUNNER_TEMP: runnerTemp,
             STUB_GH_LOG: ghLog,
+            STUB_GH_RELEASE_VIEW: options.releaseView ?? "missing",
+            STUB_GIT_LS_REMOTE: options.lsRemote ?? "ok",
+            STUB_REAL_GIT: realGit,
             STUB_PNPM_BUNDLE: options.rebuiltBundle ?? "tagged\n",
           },
         });
@@ -399,6 +446,9 @@ describe("release workflow", () => {
           actionBytes,
           baseSha,
           movedSha,
+          detectStatus: detected.status,
+          detectStdout: detected.stdout,
+          detectOutput,
         };
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
@@ -422,6 +472,8 @@ describe("release workflow", () => {
     expect(published.log).not.toContain(published.movedSha);
     expect(published.log).not.toContain("api-called");
     expect(published.actionBytes).toBe(taggedAction);
+    expect(published.detectStatus).toBe(0);
+    expect(published.detectOutput).toContain("exists=true");
 
     const mismatchedParent = attempt({ parent: "moved", files: taggedFiles, sumsBody: validSums });
     expect(mismatchedParent.status).toBe(1);
@@ -468,5 +520,54 @@ describe("release workflow", () => {
     expect(brokenChecksum.status).toBe(1);
     expect(brokenChecksum.stdout + brokenChecksum.stderr).toContain("FAILED");
     expect(brokenChecksum.log).not.toContain("release create");
-  });
+
+    const divergedLocalTag = attempt({
+      parent: "base",
+      files: taggedFiles,
+      sumsBody: validSums,
+      divergeLocalTag: true,
+    });
+    expect(divergedLocalTag.status, divergedLocalTag.stderr + divergedLocalTag.stdout).toBe(0);
+    expect(divergedLocalTag.log).toContain("release create");
+    expect(divergedLocalTag.stdout).not.toContain("local divergence");
+    expect(divergedLocalTag.actionBytes).toBe(taggedAction);
+
+    const lookupError = attempt({
+      parent: "base",
+      files: taggedFiles,
+      sumsBody: validSums,
+      lsRemote: "error",
+    });
+    expect(lookupError.status).toBe(1);
+    expect(lookupError.stdout).toContain("Unable to look up tag");
+    expect(lookupError.detectStatus).toBe(1);
+    expect(lookupError.detectStdout).toContain("Unable to look up tag");
+    expect(lookupError.log).not.toContain("release create");
+    expect(lookupError.log).not.toContain("api-called");
+
+    const lookupMissing = attempt({
+      parent: "base",
+      files: taggedFiles,
+      sumsBody: validSums,
+      lsRemote: "missing",
+    });
+    expect(lookupMissing.status).toBe(1);
+    expect(lookupMissing.stdout).toContain("rerun release workflow");
+    expect(lookupMissing.stdout).not.toContain("Unable to look up tag");
+    expect(lookupMissing.detectStatus).toBe(0);
+    expect(lookupMissing.detectOutput).toContain("exists=false");
+    expect(lookupMissing.log).toContain("api-called");
+    expect(lookupMissing.log).not.toContain("release create");
+
+    const releaseViewError = attempt({
+      parent: "base",
+      files: taggedFiles,
+      sumsBody: validSums,
+      releaseView: "error",
+    });
+    expect(releaseViewError.status).toBe(1);
+    expect(releaseViewError.stdout).toContain("Unable to check GitHub Release");
+    expect(releaseViewError.log).not.toContain("release create");
+    expect(releaseViewError.log).not.toContain("api-called");
+  }, 20_000);
 });

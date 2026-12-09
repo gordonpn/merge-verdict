@@ -162,9 +162,14 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null 2>&1; then
+          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
+            lookup_rc=$?
+            if [[ "$lookup_rc" -ne 2 ]]; then
+              echo "::error::Unable to look up tag '$RELEASE_VERSION' (git ls-remote exit $lookup_rc)."
+              exit 1
+            fi
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -216,14 +221,20 @@ jobs:
             echo "::error::Invalid verified source SHA '$SOURCE_SHA'."
             exit 1
           fi
-          if gh release view "$RELEASE_VERSION" >/dev/null 2>&1; then
+          release_view_err="${RUNNER_TEMP:-/tmp}/merge-verdict-release-view"
+          if gh release view "$RELEASE_VERSION" >/dev/null 2>"$release_view_err"; then
             echo "::error::GitHub Release '$RELEASE_VERSION' already exists."
             exit 1
+          else
+            if ! grep -F -q "release not found" "$release_view_err"; then
+              echo "::error::Unable to check GitHub Release '$RELEASE_VERSION'."
+              exit 1
+            fi
           fi
           asset_dir="$STAGE_DIR"
           provenance_sha="$SOURCE_SHA"
-          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null 2>&1; then
-            git fetch --no-tags origin "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null; then
+            git fetch --no-tags origin "+refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
             tagged_subject="$(git log -1 --format=%s "${RELEASE_VERSION}^{commit}")"
             sha_pattern='[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
             if [[ "$tagged_subject" != "release: publish ${RELEASE_VERSION} from "$sha_pattern ]]; then
@@ -292,6 +303,11 @@ jobs:
             fi
             provenance_sha="$embedded_sha"
           else
+            lookup_rc=$?
+            if [[ "$lookup_rc" -ne 2 ]]; then
+              echo "::error::Unable to look up tag '$RELEASE_VERSION' (git ls-remote exit $lookup_rc)."
+              exit 1
+            fi
             default_head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${DEFAULT_BRANCH}" --jq '.sha')"
             if [[ "$default_head" != "$SOURCE_SHA" ]]; then
               echo "::error::Default branch '$DEFAULT_BRANCH' moved from verified '$SOURCE_SHA' to '$default_head'; rerun release workflow."

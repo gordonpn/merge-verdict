@@ -4,6 +4,11 @@ set -euo pipefail
 log="${STUB_GH_LOG:?}"
 printf '%s\n' "$*" >> "$log"
 if [[ "${1:-}" == "release" && "${2:-}" == "view" ]]; then
+  if [[ "${STUB_GH_RELEASE_VIEW:-missing}" == "error" ]]; then
+    echo "HTTP 500" >&2
+    exit 1
+  fi
+  echo "release not found" >&2
   exit 1
 fi
 if [[ "${1:-}" == "api" ]]; then
