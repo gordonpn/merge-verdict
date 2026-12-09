@@ -131,15 +131,9 @@ jobs:
   merge-verdict:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out runtime at pinned commit
-        uses: actions/checkout@<actions-checkout-sha>
-        with:
-          repository: gordonpn/merge-verdict
-          ref: <commit-sha>
-          path: .merge-verdict-runtime
-
       - name: Run Merge Verdict
-        uses: ./.merge-verdict-runtime
+        # Replace <release-sha> with the full 40-char commit SHA of an available release tag (#314).
+        uses: gordonpn/merge-verdict@<release-sha>
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           config-path: .github/merge-verdict.yml
@@ -148,7 +142,7 @@ jobs:
           allowed-workflows: "CI,CodeQL"
 ```
 
-- **Pinning and `pull_request_number`**: Always pin third-party and Merge Verdict references to a full 40-character commit SHA (`<release-sha>`, `<commit-sha>`, `<actions-checkout-sha>`). Leaving `pull_request_number` empty on non-`workflow_dispatch` events lets `runAction` resolve the PR automatically from the triggering event payload.
+- **Pinning and `pull_request_number`**: Always pin third-party and Merge Verdict references to a full 40-character commit SHA (`<release-sha>`). Leaving `pull_request_number` empty on non-`workflow_dispatch` events lets `runAction` resolve the PR automatically from the triggering event payload.
 - **Permissions**: Declare least-privilege `GITHUB_TOKEN` permissions (`contents: read`, `pull-requests: read`, `checks: write`, `statuses: read`, `issues: read`, `actions: read`). Grant `pull-requests: write` (or supply a dedicated App token) only when enabling automated `APPROVE` reviews (`github_copilot` or `github_app`). Keep `actions: read` for `workflow_run` resolution and PR-Agent provenance verification.
 
 ## Step 3: Advisory-to-Required Rollout
