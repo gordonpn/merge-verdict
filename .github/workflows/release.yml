@@ -145,7 +145,7 @@ jobs:
     needs: verify
     if: ${{ inputs.dry_run == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -155,6 +155,31 @@ jobs:
           ref: ${{ needs.verify.outputs.source_sha }}
           fetch-depth: 0
           persist-credentials: true
+
+      - id: existing-tag
+        name: Detect an existing release tag
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup pnpm
+        if: steps.existing-tag.outputs.exists == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        if: steps.existing-tag.outputs.exists == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: pnpm
 
       - name: Download verified release bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -216,6 +241,10 @@ jobs:
               echo "::error::Existing tag '$RELEASE_VERSION' is not a single commit on top of '$embedded_sha' (count '$descendant_count')."
               exit 1
             fi
+            if ! git merge-base --is-ancestor "$embedded_sha" "origin/${DEFAULT_BRANCH}"; then
+              echo "::error::Existing tag '$RELEASE_VERSION' source '$embedded_sha' is not on '$DEFAULT_BRANCH'."
+              exit 1
+            fi
             asset_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/merge-verdict-tag-XXXXXX")"
             git show "${RELEASE_VERSION}:SHA256SUMS.txt" > "$asset_dir/SHA256SUMS.txt"
             while read -r digest filename; do
@@ -244,6 +273,23 @@ jobs:
                 exit 1
               fi
             done
+            if ! git show "${embedded_sha}:action.yml" | cmp -s - "$asset_dir/action.yml"; then
+              echo "::error::Existing tag '$RELEASE_VERSION' action.yml does not match '$embedded_sha'."
+              exit 1
+            fi
+            rebuild_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/merge-verdict-rebuild-XXXXXX")"
+            git archive --format=tar "$embedded_sha" | tar -x -C "$rebuild_dir"
+            (
+              cd "$rebuild_dir"
+              pnpm install --frozen-lockfile
+              pnpm run build
+            )
+            rebuilt_bundle="$(sha256sum "$rebuild_dir/dist/action.js" | cut -d' ' -f1)"
+            tagged_bundle="$(sha256sum "$asset_dir/dist/action.js" | cut -d' ' -f1)"
+            if [[ "$rebuilt_bundle" != "$tagged_bundle" ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' bundle '$tagged_bundle' does not match the rebuild of '$embedded_sha' ('$rebuilt_bundle')."
+              exit 1
+            fi
             provenance_sha="$embedded_sha"
           else
             default_head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${DEFAULT_BRANCH}" --jq '.sha')"

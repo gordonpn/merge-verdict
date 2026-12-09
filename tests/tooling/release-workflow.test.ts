@@ -211,6 +211,7 @@ describe("release workflow", () => {
     expect(publishStep?.run).toContain("embedded source");
     expect(publishStep?.run).toContain("checksum lists unexpected file");
     expect(publishStep?.run).toContain("checksum digest");
+    expect(publishStep?.run).toContain("does not match the rebuild");
     expect(publishStep?.env?.EXPECTED_BUNDLE_SHA256).toBeUndefined();
     expect(publishStep?.run).not.toContain("expected default-branch SHA");
     expect(publishStep?.run).toContain(
@@ -309,6 +310,7 @@ describe("release workflow", () => {
       readonly parent: "base" | "moved";
       readonly sumsBody: string;
       readonly files: ReadonlyArray<{ readonly path: string; readonly content: string }>;
+      readonly rebuiltBundle?: string;
     }): Attempt => {
       const tempDir = mkdtempSync(join(tmpdir(), "merge-verdict-release-"));
       try {
@@ -322,18 +324,25 @@ describe("release workflow", () => {
         mkdirSync(runnerTemp);
         mkdirSync(stageDir);
         const ghStub = join(binDir, "gh");
+        const pnpmStub = join(binDir, "pnpm");
         copyFileSync(
           fileURLToPath(new URL("../fixtures/release/gh-stub.sh", import.meta.url)),
           ghStub,
         );
+        copyFileSync(
+          fileURLToPath(new URL("../fixtures/release/pnpm-stub.sh", import.meta.url)),
+          pnpmStub,
+        );
         chmodSync(ghStub, 0o755);
+        chmodSync(pnpmStub, 0o755);
         runGit(tempDir, ["init", "--bare", "-b", "main", origin]);
         runGit(tempDir, ["init", "-b", "main", seed]);
         runGit(seed, ["config", "core.autocrlf", "false"]);
         runGit(seed, ["config", "core.attributesFile", "/dev/null"]);
         runGit(seed, ["remote", "add", "origin", origin]);
         writeFileSync(join(seed, "README.md"), "base\n");
-        runGit(seed, ["add", "README.md"]);
+        writeFileSync(join(seed, "action.yml"), taggedAction);
+        runGit(seed, ["add", "README.md", "action.yml"]);
         runGit(seed, ["commit", "-m", "base"]);
         const baseSha = runGit(seed, ["rev-parse", "HEAD"]);
         writeFileSync(join(seed, "README.md"), "moved\n");
@@ -376,6 +385,7 @@ describe("release workflow", () => {
             STAGE_DIR: stageDir,
             RUNNER_TEMP: runnerTemp,
             STUB_GH_LOG: ghLog,
+            STUB_PNPM_BUNDLE: options.rebuiltBundle ?? "tagged\n",
           },
         });
         const log = readFileSync(ghLog, "utf8");
@@ -433,6 +443,16 @@ describe("release workflow", () => {
     });
     expect(invalidDigest.status).toBe(1);
     expect(invalidDigest.stdout).toContain("checksum digest");
+
+    const rebuiltMismatch = attempt({
+      parent: "base",
+      files: taggedFiles,
+      sumsBody: validSums,
+      rebuiltBundle: "attacker\n",
+    });
+    expect(rebuiltMismatch.status).toBe(1);
+    expect(rebuiltMismatch.stdout).toContain("does not match the rebuild");
+    expect(rebuiltMismatch.log).not.toContain("release create");
 
     const brokenChecksum = attempt({
       parent: "base",
