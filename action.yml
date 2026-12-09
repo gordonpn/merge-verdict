@@ -21,7 +21,7 @@ inputs:
     description: "Optional comma- or newline-separated list of workflow_run names permitted to trigger evaluation (defaults to built-in names when omitted or blank)"
     required: false
   approval-token:
-    description: "Optional dedicated GitHub App installation token for submitting or dismissing formal PR approvals (required for github_app; github_copilot can verify existing approvals using github-token)"
+    description: "Optional dedicated GitHub App installation token for submitting or dismissing formal PR approvals (defaults to github-token when omitted)"
     required: false
 
 outputs:

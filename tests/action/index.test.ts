@@ -3917,60 +3917,60 @@ describe("runAction end-to-end orchestration", () => {
     expect(multiClient.listReviews).toHaveBeenCalledTimes(2);
     expect(multiClient.submitApproval).toHaveBeenCalledTimes(1);
 
-    // 8. Default Octokit client attests ownership via merge-verdict[bot] + approval body prefix
-    const attestedOctokit = new Octokit({ auth: "ghs_app_token" });
-    attestedOctokit.hook.wrap("request", async (_request, options) => {
-      expect(options.url).toContain("/reviews");
-      return {
-        status: 200,
-        url: "https://api.github.com/repos/gordonpn/merge-verdict/pulls/42/reviews",
-        headers: {},
-        data: [
-          {
-            id: 700,
-            user: { login: "merge-verdict[bot]" },
-            commit_id: headSha,
-            state: "APPROVED",
-            submitted_at: "2026-12-01T12:00:00Z",
-            body: `${MERGE_VERDICT_APPROVAL_BODY_PREFIX}${headSha}`,
-          },
-          {
-            id: 705,
-            user: { login: "merge-verdict[bot]" },
-            commit_id: headSha,
-            state: "APPROVED",
-            submitted_at: "2026-12-01T12:00:00Z",
-            body: "Unrelated bot review comment",
-          },
-          {
-            id: 706,
-            user: { login: "other-bot[bot]" },
-            commit_id: headSha,
-            state: "APPROVED",
-            submitted_at: "2026-12-01T12:00:00Z",
-            body: `${MERGE_VERDICT_APPROVAL_BODY_PREFIX}${headSha}`,
-          },
-        ],
-      } as never;
-    });
-    const attestedClient = createDefaultOctokitApprovalClient(attestedOctokit, true);
-    const listedReviews = await attestedClient.listReviews({
-      owner: "gordonpn",
-      repo: "merge-verdict",
-      pullNumber: 42,
-    });
-    expect(attestedClient.isOwnedReview(listedReviews[0] as ApprovalReview)).toBe(true);
-    expect(attestedClient.isOwnedReview(listedReviews[1] as ApprovalReview)).toBe(false);
-    expect(attestedClient.isOwnedReview(listedReviews[2] as ApprovalReview)).toBe(false);
+    // 8. Default Octokit client attests ownership via merge-verdict[bot] + body prefix even when falling back to github-token
+    const createReviewPayload = [
+      {
+        id: 700,
+        user: { login: "merge-verdict[bot]" },
+        commit_id: headSha,
+        state: "APPROVED",
+        submitted_at: "2026-12-01T12:00:00Z",
+        body: `${MERGE_VERDICT_APPROVAL_BODY_PREFIX}${headSha}`,
+      },
+      {
+        id: 705,
+        user: { login: "merge-verdict[bot]" },
+        commit_id: headSha,
+        state: "APPROVED",
+        submitted_at: "2026-12-01T12:00:00Z",
+        body: "Unrelated bot review comment",
+      },
+      {
+        id: 706,
+        user: { login: "github-actions[bot]" },
+        commit_id: headSha,
+        state: "APPROVED",
+        submitted_at: "2026-12-01T12:00:00Z",
+        body: `${MERGE_VERDICT_APPROVAL_BODY_PREFIX}${headSha}`,
+      },
+    ];
+    for (const hasDedicated of [true, false]) {
+      const attestedOctokit = new Octokit({
+        auth: hasDedicated ? "ghs_app_token" : "ghp_fallback",
+      });
+      attestedOctokit.hook.wrap("request", async (_request, options) => {
+        expect(options.url).toContain("/reviews");
+        return {
+          status: 200,
+          url: "https://api.github.com/repos/gordonpn/merge-verdict/pulls/42/reviews",
+          headers: {},
+          data: createReviewPayload,
+        } as never;
+      });
+      const attestedClient = createDefaultOctokitApprovalClient(attestedOctokit, hasDedicated);
+      const listedReviews = await attestedClient.listReviews({
+        owner: "gordonpn",
+        repo: "merge-verdict",
+        pullNumber: 42,
+      });
+      expect(attestedClient.isOwnedReview(listedReviews[0] as ApprovalReview)).toBe(true);
+      expect(attestedClient.isOwnedReview(listedReviews[1] as ApprovalReview)).toBe(false);
+      expect(attestedClient.isOwnedReview(listedReviews[2] as ApprovalReview)).toBe(false);
+    }
 
-    const fallbackOctokitClient = createDefaultOctokitApprovalClient(
-      new Octokit({ auth: "token" }),
-      false,
-    );
-    expect(fallbackOctokitClient.isOwnedReview(listedReviews[0] as ApprovalReview)).toBe(false);
-
-    // 9. github_app without dedicated approval-token fails fast with diagnostic
-    const missingTokenRes = await runAction({
+    // 9. github_app without dedicated approval-token invokes github-token fallback via createApprovalClient
+    const fallbackTokenFactory = vi.fn(() => makeApprovalClientMock());
+    const fallbackAppRes = await runAction({
       env: baseEnv(),
       collector: {
         collectPullRequest: vi.fn().mockResolvedValue(
@@ -3981,11 +3981,12 @@ describe("runAction end-to-end orchestration", () => {
         ),
       },
       checksClient: createChecksFixture().client,
+      createApprovalClient: fallbackTokenFactory,
       now: fixedNow,
     });
-    expect(missingTokenRes.verdict).toBe("PASS");
-    expect(missingTokenRes.approvalResult?.approvalStatus).toBe("failed");
-    expect(missingTokenRes.report).toContain("dedicated approval-token");
+    expect(fallbackAppRes.verdict).toBe("PASS");
+    expect(fallbackTokenFactory).toHaveBeenCalledWith("test-token", { hasDedicatedToken: false });
+    expect(fallbackAppRes.approvalResult?.approvalStatus).toBe("submitted");
 
     // 10. Returned failed status populates approvalDiagnostic
     const returnedFailedClient = makeApprovalClientMock({

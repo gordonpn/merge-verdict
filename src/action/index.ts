@@ -183,7 +183,7 @@ const APPROVAL_EFFORT_MAP: Readonly<Record<VerificationEffort, "Lite" | "Balance
  */
 export function createDefaultOctokitApprovalClient(
   octokit: Octokit,
-  hasDedicatedToken: boolean,
+  _hasDedicatedToken?: boolean,
 ): ApprovalClient {
   const attestedReviewIds = new Set<number>();
   const recordAttestedReview = (raw: unknown): void => {
@@ -201,22 +201,20 @@ export function createDefaultOctokitApprovalClient(
     }
   };
 
-  if (hasDedicatedToken) {
-    octokit.hook.after("request", (response) => {
-      const data: unknown = response.data;
-      if (Array.isArray(data)) {
-        for (const item of data) {
-          recordAttestedReview(item);
-        }
-      } else {
-        recordAttestedReview(data);
+  octokit.hook.after("request", (response) => {
+    const data: unknown = response.data;
+    if (Array.isArray(data)) {
+      for (const item of data) {
+        recordAttestedReview(item);
       }
-    });
-  }
+    } else {
+      recordAttestedReview(data);
+    }
+  });
 
   return createOctokitApprovalClient(octokit, {
-    // shortcut: uses dedicated token + bot author/body prefix attestation; upgrade to persisted review IDs when durable state lands
-    isOwnedReview: hasDedicatedToken ? (review) => attestedReviewIds.has(review.id) : () => false,
+    // shortcut: uses bot author + body prefix attestation regardless of token input; upgrade to persisted review IDs when durable state lands
+    isOwnedReview: (review) => attestedReviewIds.has(review.id),
   });
 }
 
@@ -1260,8 +1258,6 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
 
   const dedicatedApprovalToken = getActionInput("approval-token", env);
   const hasDedicatedToken = dedicatedApprovalToken.length > 0;
-  const hasExplicitApprovalClient =
-    options.approvalClient !== undefined || options.createApprovalClient !== undefined;
   const approvalToken = dedicatedApprovalToken || token;
   const activeProviders = config.approval.providers.filter(
     (provider): provider is Exclude<ApprovalProviderName, "none"> => provider !== "none",
@@ -1313,7 +1309,7 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
         `${diagnostic}; Blocking check publication also failed: ${formatError(invalidationError)}`,
       );
     }
-    if (hasDedicatedToken || (hasExplicitApprovalClient && activeProviders.length > 0)) {
+    if (hasDedicatedToken || activeProviders.length > 0) {
       try {
         const cleanupClient = createRuntimeApprovalClient(
           approvalToken,
@@ -1363,25 +1359,14 @@ export async function runAction(options: ActionRuntimeOptions = {}): Promise<Act
 
   if (activeProviders.length > 0) {
     const resolvedEffort = APPROVAL_EFFORT_MAP[risk.effort];
-    let approvalClient: ApprovalClient | undefined;
 
     for (const providerName of activeProviders) {
-      if (providerName === "github_app" && !hasDedicatedToken && !hasExplicitApprovalClient) {
-        const missingTokenNote =
-          "github_app: Provider requires a dedicated approval-token input; falling back to github-token is not supported.";
-        approvalDiagnostic = approvalDiagnostic
-          ? `${approvalDiagnostic}; ${missingTokenNote}`
-          : missingTokenNote;
-        approvalResult = {
-          approvalStatus: "failed",
-          provider: "github_app",
-          headSha: evaluation.headSha,
-          countsTowardBranchProtection: "unknown",
-        };
-        continue;
-      }
       try {
-        approvalClient ??= createRuntimeApprovalClient(approvalToken, hasDedicatedToken, options);
+        const approvalClient = createRuntimeApprovalClient(
+          approvalToken,
+          hasDedicatedToken,
+          options,
+        );
         const liveHeadSha = await approvalClient.getHeadSha({
           owner: repository.owner,
           repo: repository.repo,
