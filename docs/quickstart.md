@@ -2,7 +2,7 @@
 
 Onboard a repository to Merge Verdict with two files: a base-branch policy file (`.github/merge-verdict.yml`) and a caller workflow (`.github/workflows/merge-verdict.yml`). Start in advisory mode, verify that the `merge-verdict` check run turns green, and then require `merge-verdict` in branch protection or repository rulesets.
 
-> Note: Direct action workflows using `gordonpn/merge-verdict@<commit-sha>` work with `action.yml` today (including `allowed-workflows` from [#313](https://github.com/gordonpn/merge-verdict/issues/313)). The simplified reusable caller workflow (`reusable-merge-verdict.yml`, tracked in [#315](https://github.com/gordonpn/merge-verdict/issues/315)) and tagged `vX.Y.Z` prebuilt releases (tracked in [#314](https://github.com/gordonpn/merge-verdict/issues/314)) are tracked as companion deliverables; use Option B below until those PRs land on `main`.
+> Note: The `allowed-workflows` action input from [#313](https://github.com/gordonpn/merge-verdict/issues/313) is already merged in `action.yml`. Both workflow templates below pin to a tagged `vX.Y.Z` release commit SHA containing prebuilt `dist/action.js` (tracked in [#314](https://github.com/gordonpn/merge-verdict/issues/314)); Option A additionally requires `reusable-merge-verdict.yml` (tracked in [#315](https://github.com/gordonpn/merge-verdict/issues/315)).
 
 ## Step 1: Add `.github/merge-verdict.yml`
 
@@ -91,9 +91,9 @@ jobs:
       pull_request_number: ${{ (github.event_name == 'workflow_dispatch' && inputs.pull_request_number) || '' }}
 ```
 
-### Option B: Direct Action Caller (available immediately on `main`)
+### Option B: Direct Action Caller (single-job alternative)
 
-If you are onboarding before `reusable-merge-verdict.yml` (#315) and prebuilt release tags (#314) are published, run the composite action directly from a pinned commit SHA (replace `<commit-sha>` with a verified 40-character commit SHA from `main`):
+To invoke the composite action directly in a single job without `reusable-merge-verdict.yml`, pin `gordonpn/merge-verdict@<release-sha>` to the full 40-character commit SHA of a tagged `vX.Y.Z` release ([#314](https://github.com/gordonpn/merge-verdict/issues/314)):
 
 ```yaml
 name: merge-verdict
