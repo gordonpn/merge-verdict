@@ -751,6 +751,7 @@ describe("automatic verdict workflow routing", () => {
           GITHUB_OUTPUT: outputPath,
           GITHUB_REPOSITORY: "gordonpn/merge-verdict",
           PR_NUMBER: options.prNumber,
+          GITHUB_EVENT_NAME: "pull_request",
           STUB_GH_LOG: ghLogPath,
           STUB_SLEEP_LOG: sleepLogPath,
           ...options.extraEnv,
@@ -774,6 +775,7 @@ describe("automatic verdict workflow routing", () => {
       };
 
       const invalidMessage = "Expected a canonical positive pull request number.";
+      const dispatchMessage = "workflow_dispatch requires a canonical pull_request_number.";
       for (const invalidPr of ["0", "", "abc"]) {
         const run = runResolveScript({ prNumber: invalidPr });
         expect(run.result.status).toBe(1);
@@ -781,6 +783,22 @@ describe("automatic verdict workflow routing", () => {
         expect(readFileSync(run.outputPath, "utf8")).toBe(`error=${invalidMessage}\n`);
         expect(readFileSync(run.summaryPath, "utf8")).toBe(formatExpectedSummary(invalidMessage));
       }
+
+      const falseNumberRun = runResolveScript({ prNumber: "false" });
+      expect(falseNumberRun.result.status).toBe(1);
+      expect(falseNumberRun.result.stdout).toContain(`::error::${invalidMessage}`);
+      expect(readFileSync(falseNumberRun.outputPath, "utf8")).toBe(`error=${invalidMessage}\n`);
+
+      const dispatchRun = runResolveScript({
+        prNumber: "false",
+        extraEnv: { GITHUB_EVENT_NAME: "workflow_dispatch" },
+      });
+      expect(dispatchRun.result.status).toBe(1);
+      expect(dispatchRun.result.stdout).toContain(`::error::${dispatchMessage}`);
+      expect(readFileSync(dispatchRun.outputPath, "utf8")).toBe(`error=${dispatchMessage}\n`);
+      expect(readFileSync(dispatchRun.summaryPath, "utf8")).toBe(
+        formatExpectedSummary(dispatchMessage),
+      );
 
       const noSummaryRun = runResolveScript({ prNumber: "0", includeSummary: false });
       expect(noSummaryRun.result.status).toBe(1);

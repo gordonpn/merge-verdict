@@ -149,6 +149,7 @@ describe("reusable merge-verdict workflow", () => {
     const headStep = resolveSteps.find((step) => step.id === "head");
     expect(headStep?.run).toContain("HTTP 403");
     expect(headStep?.run).toContain("rate limit");
+    expect(headStep?.run).toContain("workflow_dispatch requires a canonical pull_request_number.");
 
     const validateStep = resolveSteps.find((step) => step.name === "Validate runtime reference");
     expect(validateStep?.env?.RUNTIME_REF).toBe(["$", "{{ inputs.runtime_ref }}"].join(""));
