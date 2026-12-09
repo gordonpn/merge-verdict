@@ -192,11 +192,6 @@ jobs:
             echo "::error::Invalid verified source SHA '$SOURCE_SHA'."
             exit 1
           fi
-          default_head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${DEFAULT_BRANCH}" --jq '.sha')"
-          if [[ "$default_head" != "$SOURCE_SHA" ]]; then
-            echo "::error::Default branch '$DEFAULT_BRANCH' moved from verified '$SOURCE_SHA' to '$default_head'; rerun release workflow."
-            exit 1
-          fi
           if gh release view "$RELEASE_VERSION" >/dev/null 2>&1; then
             echo "::error::GitHub Release '$RELEASE_VERSION' already exists."
             exit 1
@@ -214,13 +209,20 @@ jobs:
               exit 1
             fi
           else
+            default_head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${DEFAULT_BRANCH}" --jq '.sha')"
+            if [[ "$default_head" != "$SOURCE_SHA" ]]; then
+              echo "::error::Default branch '$DEFAULT_BRANCH' moved from verified '$SOURCE_SHA' to '$default_head'; rerun release workflow."
+              exit 1
+            fi
             mkdir -p dist
+            cp "$STAGE_DIR/action.yml" action.yml
             cp "$STAGE_DIR/dist/action.js" dist/action.js
             cp "$STAGE_DIR/dist/action.js.map" dist/action.js.map
             cp "$STAGE_DIR/SHA256SUMS.txt" SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f dist/action.js dist/action.js.map SHA256SUMS.txt
+            git add -f action.yml dist/action.js dist/action.js.map SHA256SUMS.txt
             git commit -q -m "release: publish $RELEASE_VERSION from $SOURCE_SHA"
             git tag -a "$RELEASE_VERSION" -m "Merge Verdict $RELEASE_VERSION (source $SOURCE_SHA)"
             git push origin "refs/tags/${RELEASE_VERSION}"

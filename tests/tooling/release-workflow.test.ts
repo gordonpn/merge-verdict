@@ -191,7 +191,10 @@ describe("release workflow", () => {
     expect(publishStep?.run).toContain("gh release view");
     expect(publishStep?.run).toContain("gh release create");
     expect(publishStep?.run).toContain("--verify-tag");
-    expect(publishStep?.run).toContain('git push origin "refs/tags/${RELEASE_VERSION}"');
+    expect(publishStep?.run).toContain("sha256sum -c SHA256SUMS.txt");
+    expect(publishStep?.run).toContain(
+      ["git push origin ", '"refs/tags/', "$", '{RELEASE_VERSION}"'].join(""),
+    );
     expect(publishStep?.run).not.toContain("git init");
     expect(publishStep?.run).not.toContain("http.extraheader");
 
