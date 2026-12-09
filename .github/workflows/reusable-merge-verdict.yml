@@ -265,3 +265,29 @@ jobs:
             -f head_sha="$HEAD_SHA" \
             -f status=completed \
             -f conclusion=failure >/dev/null
+
+  # Later resolve-head steps can fail after a trusted SHA was written.
+  # Publish a completed failure for that SHA only. Never invent a SHA.
+  report-head-failure:
+    needs: resolve-head
+    if: ${{ failure() && needs.resolve-head.outputs.sha != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      checks: write
+    steps:
+      - name: Publish merge-verdict failure for a resolved head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Refusing to publish a merge-verdict check without a resolved head SHA."
+            exit 1
+          fi
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+            -f name=merge-verdict \
+            -f head_sha="$HEAD_SHA" \
+            -f status=completed \
+            -f conclusion=failure >/dev/null

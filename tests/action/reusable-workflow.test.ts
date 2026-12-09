@@ -1,5 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +59,12 @@ interface ReusableWorkflow {
         readonly group?: string;
         readonly "cancel-in-progress"?: boolean;
       };
+      readonly steps?: ReadonlyArray<WorkflowStep>;
+    };
+    readonly "report-head-failure"?: {
+      readonly if?: string;
+      readonly needs?: string | readonly string[];
+      readonly permissions?: Record<string, string>;
       readonly steps?: ReadonlyArray<WorkflowStep>;
     };
   };
@@ -224,7 +238,8 @@ describe("reusable merge-verdict workflow", () => {
       MERGE_VERDICT_LOCKED_HEAD_SHA: ["$", "{{ needs.resolve-head.outputs.sha }}"].join(""),
     });
 
-    for (const step of [...resolveSteps, ...evaluateSteps]) {
+    const reportSteps = workflow.jobs?.["report-head-failure"]?.steps ?? [];
+    for (const step of [...resolveSteps, ...evaluateSteps, ...reportSteps]) {
       if (step.uses && !step.uses.startsWith("./")) {
         expect(step.uses).toMatch(/@[a-f0-9]{40}(?:\s+#.*)?$/i);
       }
@@ -286,6 +301,67 @@ describe("reusable merge-verdict workflow", () => {
       const sameRepo = run(`${validSha}\tgordonpn/merge-verdict`);
       expect(sameRepo.result.status).toBe(0);
       expect(readFileSync(sameRepo.outputPath, "utf8")).toBe(`sha=${validSha}\n`);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("publishes a failure check when resolve-head fails after a trusted sha", () => {
+    const workflow = parse(readFileSync(reusableWorkflowPath, "utf8")) as ReusableWorkflow;
+    const report = workflow.jobs?.["report-head-failure"];
+    const reportScript = report?.steps?.[0]?.run;
+    expect(report?.needs).toBe("resolve-head");
+    expect(report?.if).toBe(
+      ["$", "{{ failure() && needs.resolve-head.outputs.sha != '' }}"].join(""),
+    );
+    expect(report?.permissions).toEqual({ checks: "write" });
+    expect(reportScript).toContain("conclusion=failure");
+    expect(reportScript).toContain(
+      "Refusing to publish a merge-verdict check without a resolved head SHA.",
+    );
+    if (reportScript === undefined) {
+      return;
+    }
+
+    const tempDir = mkdtempSync(join(tmpdir(), "merge-verdict-reusable-failure-"));
+    try {
+      const binDir = join(tempDir, "bin");
+      mkdirSync(binDir);
+      const fixturesDir = fileURLToPath(new URL("../fixtures/resolve-head/", import.meta.url));
+      const ghStub = join(binDir, "gh");
+      copyFileSync(join(fixturesDir, "gh-stub.sh"), ghStub);
+      chmodSync(ghStub, 0o755);
+      const validSha = "0123456789abcdef0123456789abcdef01234567";
+      const run = (headSha: string) => {
+        const caseDir = mkdtempSync(join(tempDir, "case-"));
+        const ghLogPath = join(caseDir, "gh.log");
+        writeFileSync(ghLogPath, "");
+        const result = spawnSync("bash", ["-euo", "pipefail", "-c", reportScript], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH ?? ""}`,
+            GITHUB_REPOSITORY: "gordonpn/merge-verdict",
+            GH_TOKEN: "test-token",
+            HEAD_SHA: headSha,
+            STUB_GH_EXIT: "0",
+            STUB_GH_LOG: ghLogPath,
+          },
+        });
+        return { result, ghLogPath };
+      };
+
+      const rejected = run("not-a-sha");
+      expect(rejected.result.status).toBe(1);
+      expect(rejected.result.stdout).toContain("Refusing to publish");
+      expect(readFileSync(rejected.ghLogPath, "utf8")).toBe("");
+
+      const published = run(validSha);
+      expect(published.result.status).toBe(0);
+      const ghLog = readFileSync(published.ghLogPath, "utf8");
+      expect(ghLog).toContain("conclusion=failure");
+      expect(ghLog).toContain(`head_sha=${validSha}`);
+      expect(ghLog).toContain("name=merge-verdict");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
