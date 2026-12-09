@@ -184,7 +184,6 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
           SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          EXPECTED_BUNDLE_SHA256: ${{ needs.verify.outputs.bundle_sha256 }}
           STAGE_DIR: ${{ runner.temp }}/release-stage
         run: |
           set -euo pipefail
@@ -196,44 +195,56 @@ jobs:
             echo "::error::GitHub Release '$RELEASE_VERSION' already exists."
             exit 1
           fi
+          asset_dir="$STAGE_DIR"
+          provenance_sha="$SOURCE_SHA"
           if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null 2>&1; then
             git fetch --no-tags origin "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
-            (
-              cd "$STAGE_DIR"
-              sha256sum -c SHA256SUMS.txt
-            )
-            tag_parent_sha="$(git rev-parse "${RELEASE_VERSION}^{commit}^")"
-            if [[ "$tag_parent_sha" != "$SOURCE_SHA" ]]; then
-              echo "::error::Existing tag '$RELEASE_VERSION' parent is '$tag_parent_sha', expected default-branch SHA '$SOURCE_SHA'."
-              exit 1
-            fi
             tagged_subject="$(git log -1 --format=%s "${RELEASE_VERSION}^{commit}")"
-            expected_subject="release: publish ${RELEASE_VERSION} from ${SOURCE_SHA}"
-            if [[ "$tagged_subject" != "$expected_subject" ]]; then
-              echo "::error::Existing tag '$RELEASE_VERSION' subject is '$tagged_subject', expected '$expected_subject'."
+            sha_pattern='[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+            if [[ "$tagged_subject" != "release: publish ${RELEASE_VERSION} from "$sha_pattern ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' subject is '$tagged_subject'."
               exit 1
             fi
-            descendant_count="$(git rev-list --count "${SOURCE_SHA}..${RELEASE_VERSION}^{commit}")"
+            embedded_sha="${tagged_subject#release: publish ${RELEASE_VERSION} from }"
+            tag_parent_sha="$(git rev-parse "${RELEASE_VERSION}^{commit}^")"
+            if [[ "$tag_parent_sha" != "$embedded_sha" ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' parent is '$tag_parent_sha', expected embedded source '$embedded_sha'."
+              exit 1
+            fi
+            descendant_count="$(git rev-list --count "${embedded_sha}..${RELEASE_VERSION}^{commit}")"
             if [[ "$descendant_count" != "1" ]]; then
-              echo "::error::Existing tag '$RELEASE_VERSION' is not a single commit on top of '$SOURCE_SHA' (count '$descendant_count')."
+              echo "::error::Existing tag '$RELEASE_VERSION' is not a single commit on top of '$embedded_sha' (count '$descendant_count')."
               exit 1
             fi
-            tagged_bundle_sha="$(git show "${RELEASE_VERSION}:dist/action.js" | sha256sum | cut -d' ' -f1)"
-            if [[ "$tagged_bundle_sha" != "$EXPECTED_BUNDLE_SHA256" ]]; then
-              echo "::error::Existing tag '$RELEASE_VERSION' bundle digest '$tagged_bundle_sha' does not match verified digest '$EXPECTED_BUNDLE_SHA256'."
-              exit 1
-            fi
-            if ! git show "${RELEASE_VERSION}:SHA256SUMS.txt" | cmp -s - "$STAGE_DIR/SHA256SUMS.txt"; then
-              echo "::error::Existing tag '$RELEASE_VERSION' SHA256SUMS.txt does not match the verified artifact."
-              exit 1
-            fi
+            asset_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/merge-verdict-tag-XXXXXX")"
+            git show "${RELEASE_VERSION}:SHA256SUMS.txt" > "$asset_dir/SHA256SUMS.txt"
             while read -r digest filename; do
               [[ -n "$digest" ]] || continue
-              if ! git show "${RELEASE_VERSION}:${filename}" | cmp -s - "$STAGE_DIR/$filename"; then
-                echo "::error::Existing tag '$RELEASE_VERSION' file '$filename' does not match the verified artifact."
+              if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+                echo "::error::Existing tag '$RELEASE_VERSION' checksum digest for '$filename' is invalid."
                 exit 1
               fi
-            done < "$STAGE_DIR/SHA256SUMS.txt"
+              case "$filename" in
+                action.yml|dist/action.js|dist/action.js.map) ;;
+                *)
+                  echo "::error::Existing tag '$RELEASE_VERSION' checksum lists unexpected file '$filename'."
+                  exit 1
+                  ;;
+              esac
+              mkdir -p "$asset_dir/$(dirname -- "$filename")"
+              git show "${RELEASE_VERSION}:${filename}" > "$asset_dir/$filename"
+            done < "$asset_dir/SHA256SUMS.txt"
+            (
+              cd "$asset_dir"
+              sha256sum -c SHA256SUMS.txt
+            )
+            for required in action.yml dist/action.js dist/action.js.map; do
+              if [[ ! -f "$asset_dir/$required" ]]; then
+                echo "::error::Existing tag '$RELEASE_VERSION' is missing '$required'."
+                exit 1
+              fi
+            done
+            provenance_sha="$embedded_sha"
           else
             default_head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${DEFAULT_BRANCH}" --jq '.sha')"
             if [[ "$default_head" != "$SOURCE_SHA" ]]; then
@@ -256,21 +267,21 @@ jobs:
           release_notes="$(mktemp "${RUNNER_TEMP:-/tmp}/merge-verdict-notes-XXXXXX.md")"
           trap 'rm -f "${release_notes:-}"' EXIT
           {
-            echo "Automated release \`$RELEASE_VERSION\` built from default branch commit \`$SOURCE_SHA\`."
+            echo "Automated release \`$RELEASE_VERSION\` built from default branch commit \`$provenance_sha\`."
             echo ""
-            echo "The tagged release commit embeds \`dist/action.js\`, \`dist/action.js.map\`, and \`SHA256SUMS.txt\` directly on top of \`$SOURCE_SHA\` without advancing \`$DEFAULT_BRANCH\`."
+            echo "The tagged release commit embeds \`dist/action.js\`, \`dist/action.js.map\`, and \`SHA256SUMS.txt\` directly on top of \`$provenance_sha\` without advancing \`$DEFAULT_BRANCH\`."
             echo ""
             echo "### SHA-256 Checksums"
             echo ""
             echo '```text'
-            cat "$STAGE_DIR/SHA256SUMS.txt"
+            cat "$asset_dir/SHA256SUMS.txt"
             echo '```'
           } > "$release_notes"
           gh release create "$RELEASE_VERSION" \
-            "$STAGE_DIR/action.yml" \
-            "$STAGE_DIR/dist/action.js" \
-            "$STAGE_DIR/dist/action.js.map" \
-            "$STAGE_DIR/SHA256SUMS.txt" \
+            "$asset_dir/action.yml" \
+            "$asset_dir/dist/action.js" \
+            "$asset_dir/dist/action.js.map" \
+            "$asset_dir/SHA256SUMS.txt" \
             --verify-tag \
             --title "Merge Verdict $RELEASE_VERSION" \
             --notes-file "$release_notes"

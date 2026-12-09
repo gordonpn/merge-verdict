@@ -17,7 +17,7 @@ Merge Verdict uses [the release workflow](../.github/workflows/release.yml) to v
    - Smoke-tests `dist/action.js` inside an isolated ESM directory without repo dependencies and generates `SHA256SUMS.txt` over `action.yml`, `dist/action.js`, and `dist/action.js.map`.
 5. Run **release** again from the default branch with `dry_run: false` and the same `version` tag to execute the `publish` job (`contents: write`):
    - Re-verifies `SHA256SUMS.txt` and cross-job `bundle_sha256` provenance.
-   - Commits `dist/action.js`, `dist/action.js.map`, and `SHA256SUMS.txt` directly as a child commit of the verified `main` commit (without advancing `main`), creates annotated tag `vX.Y.Z`, and pushes only `refs/tags/vX.Y.Z` (or, on retry, verifies that the existing tag is a single child of the verified source commit with the release commit subject, the bundle digest, SHA256SUMS.txt, and every file named in that checksum file).
+   - Commits `dist/action.js`, `dist/action.js.map`, and `SHA256SUMS.txt` directly as a child commit of the verified `main` commit (without advancing `main`), creates annotated tag `vX.Y.Z`, and pushes only `refs/tags/vX.Y.Z` (or, on retry, republishes the files already stored in the existing tag after checking its release commit subject, parent, and checksums, without requiring the default branch to still be at that commit).
    - Creates the GitHub Release and attaches `action.yml`, `dist/action.js`, `dist/action.js.map`, and `SHA256SUMS.txt` as Release assets.
 
 ## Pinning Released Actions in Consuming Repositories

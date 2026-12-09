@@ -1,5 +1,16 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -197,6 +208,11 @@ describe("release workflow", () => {
     );
     expect(publishStep?.run).toContain("release: publish ");
     expect(publishStep?.run).toContain("rev-list --count");
+    expect(publishStep?.run).toContain("embedded source");
+    expect(publishStep?.run).toContain("checksum lists unexpected file");
+    expect(publishStep?.run).toContain("checksum digest");
+    expect(publishStep?.env?.EXPECTED_BUNDLE_SHA256).toBeUndefined();
+    expect(publishStep?.run).not.toContain("expected default-branch SHA");
     expect(publishStep?.run).toContain(
       ["git show ", '"', "$", "{RELEASE_VERSION}:SHA256SUMS.txt", '"'].join(""),
     );
@@ -222,5 +238,215 @@ describe("release workflow", () => {
         expect(step.uses).toMatch(/@[a-f0-9]{40}(?:\s+#.*)?$/i);
       }
     }
+  });
+
+  it("republishes the tagged files when the default branch has moved", () => {
+    const workflow = parse(readFileSync(releaseWorkflowPath, "utf8")) as ReleaseWorkflow;
+    const publishScript = workflow.jobs?.publish?.steps?.find(
+      (step) => step.name === "Create parent-linked release tag and publish GitHub Release",
+    )?.run;
+    expect(publishScript).toBeDefined();
+    if (publishScript === undefined) {
+      return;
+    }
+
+    const version = "v1.2.3";
+    const taggedAction = "name: tagged\n";
+    const stagedAction = "name: rebuilt\n";
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Release Test",
+      GIT_AUTHOR_EMAIL: "release-test@example.com",
+      GIT_COMMITTER_NAME: "Release Test",
+      GIT_COMMITTER_EMAIL: "release-test@example.com",
+    };
+
+    const runGit = (cwd: string, args: readonly string[]): string => {
+      const result = spawnSync(
+        "git",
+        [
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "tag.gpgsign=false",
+          "-c",
+          "core.hooksPath=/dev/null",
+          ...args,
+        ],
+        { cwd, encoding: "utf8", env: gitEnv },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+
+    const checksum = (content: string): string =>
+      createHash("sha256").update(content).digest("hex");
+
+    const writeReleaseTree = (
+      repo: string,
+      files: ReadonlyArray<{ readonly path: string; readonly content: string }>,
+      sumsBody: string,
+    ): void => {
+      for (const file of files) {
+        const destination = join(repo, file.path);
+        mkdirSync(join(destination, ".."), { recursive: true });
+        writeFileSync(destination, file.content);
+      }
+      writeFileSync(join(repo, "SHA256SUMS.txt"), sumsBody);
+    };
+
+    interface Attempt {
+      readonly status: number | null;
+      readonly stdout: string;
+      readonly stderr: string;
+      readonly log: string;
+      readonly actionBytes: string;
+      readonly baseSha: string;
+      readonly movedSha: string;
+    }
+
+    const attempt = (options: {
+      readonly parent: "base" | "moved";
+      readonly sumsBody: string;
+      readonly files: ReadonlyArray<{ readonly path: string; readonly content: string }>;
+    }): Attempt => {
+      const tempDir = mkdtempSync(join(tmpdir(), "merge-verdict-release-"));
+      try {
+        const origin = join(tempDir, "origin.git");
+        const seed = join(tempDir, "seed");
+        const work = join(tempDir, "work");
+        const stageDir = join(tempDir, "stage");
+        const binDir = join(tempDir, "bin");
+        const runnerTemp = join(tempDir, "runner");
+        mkdirSync(binDir);
+        mkdirSync(runnerTemp);
+        mkdirSync(stageDir);
+        const ghStub = join(binDir, "gh");
+        copyFileSync(
+          fileURLToPath(new URL("../fixtures/release/gh-stub.sh", import.meta.url)),
+          ghStub,
+        );
+        chmodSync(ghStub, 0o755);
+        runGit(tempDir, ["init", "--bare", "-b", "main", origin]);
+        runGit(tempDir, ["init", "-b", "main", seed]);
+        runGit(seed, ["config", "core.autocrlf", "false"]);
+        runGit(seed, ["config", "core.attributesFile", "/dev/null"]);
+        runGit(seed, ["remote", "add", "origin", origin]);
+        writeFileSync(join(seed, "README.md"), "base\n");
+        runGit(seed, ["add", "README.md"]);
+        runGit(seed, ["commit", "-m", "base"]);
+        const baseSha = runGit(seed, ["rev-parse", "HEAD"]);
+        writeFileSync(join(seed, "README.md"), "moved\n");
+        runGit(seed, ["commit", "-am", "move default branch"]);
+        const movedSha = runGit(seed, ["rev-parse", "HEAD"]);
+        const releaseParent = options.parent === "moved" ? movedSha : baseSha;
+        runGit(seed, ["checkout", "-b", "release", releaseParent]);
+        writeReleaseTree(seed, options.files, options.sumsBody);
+        runGit(seed, ["add", "-f", "action.yml", "dist", "SHA256SUMS.txt"]);
+        runGit(seed, ["commit", "-m", `release: publish ${version} from ${baseSha}`]);
+        runGit(seed, ["tag", "-a", version, "-m", `Merge Verdict ${version}`]);
+        runGit(seed, ["checkout", "main"]);
+        runGit(seed, ["push", "origin", "main"]);
+        runGit(seed, ["push", "origin", `refs/tags/${version}`]);
+        runGit(tempDir, ["clone", origin, work]);
+        runGit(work, ["config", "core.autocrlf", "false"]);
+        runGit(work, ["config", "core.attributesFile", "/dev/null"]);
+        writeReleaseTree(
+          stageDir,
+          [
+            { path: "action.yml", content: stagedAction },
+            { path: "dist/action.js", content: "rebuilt\n" },
+            { path: "dist/action.js.map", content: "{}\n" },
+          ],
+          `${checksum(stagedAction)}  action.yml\n`,
+        );
+        const ghLog = join(tempDir, "gh.log");
+        writeFileSync(ghLog, "");
+        const result = spawnSync("bash", ["-euo", "pipefail", "-c", publishScript], {
+          cwd: work,
+          encoding: "utf8",
+          env: {
+            ...gitEnv,
+            PATH: `${binDir}:${process.env.PATH ?? ""}`,
+            GH_TOKEN: "test-token",
+            GITHUB_REPOSITORY: "gordonpn/merge-verdict",
+            RELEASE_VERSION: version,
+            SOURCE_SHA: movedSha,
+            DEFAULT_BRANCH: "main",
+            STAGE_DIR: stageDir,
+            RUNNER_TEMP: runnerTemp,
+            STUB_GH_LOG: ghLog,
+          },
+        });
+        const log = readFileSync(ghLog, "utf8");
+        const publishedPath = log.match(/(\S+\/action\.yml)/)?.[1];
+        const actionBytes = publishedPath === undefined ? "" : readFileSync(publishedPath, "utf8");
+        return {
+          status: result.status,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          log,
+          actionBytes,
+          baseSha,
+          movedSha,
+        };
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    };
+
+    const taggedFiles = [
+      { path: "action.yml", content: taggedAction },
+      { path: "dist/action.js", content: "tagged\n" },
+      { path: "dist/action.js.map", content: "{}\n" },
+    ];
+    const validSums = taggedFiles
+      .map((file) => `${checksum(file.content)}  ${file.path}`)
+      .join("\n")
+      .concat("\n");
+
+    const published = attempt({ parent: "base", files: taggedFiles, sumsBody: validSums });
+    expect(published.status, published.stderr + published.stdout).toBe(0);
+    expect(published.log).toContain("release create");
+    expect(published.log).toContain(published.baseSha);
+    expect(published.log).not.toContain(published.movedSha);
+    expect(published.log).not.toContain("api-called");
+    expect(published.actionBytes).toBe(taggedAction);
+
+    const mismatchedParent = attempt({ parent: "moved", files: taggedFiles, sumsBody: validSums });
+    expect(mismatchedParent.status).toBe(1);
+    expect(mismatchedParent.stdout).toContain("expected embedded source");
+    expect(mismatchedParent.log).not.toContain("release create");
+
+    const unexpectedFile = attempt({
+      parent: "base",
+      files: taggedFiles,
+      sumsBody: `${"a".repeat(64)}  ../outside\n${validSums}`,
+    });
+    expect(unexpectedFile.status).toBe(1);
+    expect(unexpectedFile.stdout).toContain("checksum lists unexpected file '../outside'");
+
+    const invalidDigest = attempt({
+      parent: "base",
+      files: taggedFiles,
+      sumsBody: `${"z".repeat(64)}  action.yml\n${validSums}`,
+    });
+    expect(invalidDigest.status).toBe(1);
+    expect(invalidDigest.stdout).toContain("checksum digest");
+
+    const brokenChecksum = attempt({
+      parent: "base",
+      files: taggedFiles,
+      sumsBody: [
+        `${checksum("other\n")}  action.yml`,
+        ...taggedFiles
+          .filter((file) => file.path !== "action.yml")
+          .map((file) => `${checksum(file.content)}  ${file.path}`),
+        "",
+      ].join("\n"),
+    });
+    expect(brokenChecksum.status).toBe(1);
+    expect(brokenChecksum.stdout + brokenChecksum.stderr).toContain("FAILED");
+    expect(brokenChecksum.log).not.toContain("release create");
   });
 });
