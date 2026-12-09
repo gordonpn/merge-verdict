@@ -22,7 +22,7 @@ Merge Verdict uses [the release workflow](../.github/workflows/release.yml) to v
 After publishing `vX.Y.Z`, resolve the release tag's full 40-character commit SHA (which points directly to the verified default-branch commit) and reference it immutably:
 
 ```sh
-git ls-remote --tags https://github.com/gordonpn/merge-verdict.git refs/tags/v0.1.0^{}
+git ls-remote --tags https://github.com/gordonpn/merge-verdict.git refs/tags/v0.1.0
 ```
 
 Use that 40-character commit SHA in downstream `uses:` references rather than a mutable tag name.

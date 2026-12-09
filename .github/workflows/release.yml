@@ -159,10 +159,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ inputs.version }}
           SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Invalid verified source SHA '$SOURCE_SHA'."
+            exit 1
+          fi
+          default_head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${DEFAULT_BRANCH}" --jq '.sha')"
+          if [[ "$default_head" != "$SOURCE_SHA" ]]; then
+            echo "::error::Default branch '$DEFAULT_BRANCH' moved from verified '$SOURCE_SHA' to '$default_head'; rerun release workflow."
             exit 1
           fi
           if gh release view "$RELEASE_VERSION" >/dev/null 2>&1; then
@@ -180,6 +186,7 @@ jobs:
             tag_args=(--verify-tag)
           fi
           release_notes="$(mktemp "${RUNNER_TEMP:-/tmp}/merge-verdict-notes-XXXXXX.md")"
+          trap 'rm -f "${release_notes:-}"' EXIT
           {
             echo "Automated release \`$RELEASE_VERSION\` verified from default branch commit \`$SOURCE_SHA\`."
             echo ""
