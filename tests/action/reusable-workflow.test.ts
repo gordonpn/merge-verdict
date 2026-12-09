@@ -42,6 +42,7 @@ interface ReusableWorkflow {
       readonly steps?: ReadonlyArray<WorkflowStep>;
     };
     readonly evaluate?: {
+      readonly if?: string;
       readonly needs?: string | readonly string[];
       readonly permissions?: Record<string, string>;
       readonly concurrency?: {
@@ -133,6 +134,7 @@ describe("reusable merge-verdict workflow", () => {
     const evaluateSteps = evaluate?.steps ?? [];
 
     expect(evaluate?.needs).toBe("resolve-head");
+    expect(evaluate?.if).toBe(["$", "{{ needs.resolve-head.result == 'success' }}"].join(""));
     expect(evaluate?.permissions).toEqual({
       contents: "read",
       "pull-requests": "read",
@@ -191,6 +193,8 @@ describe("reusable merge-verdict workflow", () => {
     expect(finalizeIndex).toBeGreaterThan(runIndex);
     expect(evaluateSteps[invalidateIndex]?.run).toContain("status=in_progress");
     expect(evaluateSteps[finalizeIndex]?.if).toContain("failure()");
+    expect(evaluateSteps[finalizeIndex]?.if).toContain("steps.merge-verdict.outputs.verdict == ''");
+    expect(evaluateSteps[finalizeIndex]?.if).not.toContain("steps.merge-verdict.outcome");
     expect(evaluateSteps[finalizeIndex]?.run).toContain("conclusion=failure");
 
     const verifyStep = evaluateSteps.find((step) => step.run?.includes("sha256sum -c -"));

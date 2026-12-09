@@ -240,6 +240,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: resolve-head
+    if: ${{ needs.resolve-head.result == 'success' }}
     permissions:
       contents: read
       pull-requests: read
@@ -295,7 +296,7 @@ jobs:
         run: node dist/action.js
 
       - name: Finalize merge-verdict check on unhandled failure
-        if: ${{ failure() && steps.merge-verdict.outcome == 'failure' && steps.merge-verdict.outputs.verdict == '' }}
+        if: ${{ failure() && steps.merge-verdict.outputs.verdict == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
