@@ -1,5 +1,7 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -118,6 +120,7 @@ describe("reusable merge-verdict workflow", () => {
     expect(gate).toContain("github.event.workflow_run.name != 'runner / merge-verdict'");
     expect(gate).toContain("github.event.workflow_run.name != github.workflow");
     expect(gate).toContain("github.event.pull_request.head.repo.full_name == github.repository");
+    expect(gate).toContain("github.event_name == 'workflow_call'");
     expect(gate).toContain("github.event_name != 'pull_request'");
     expect(gate).toContain(
       "github.event.workflow_run.head_repository.full_name == github.repository",
@@ -218,6 +221,66 @@ describe("reusable merge-verdict workflow", () => {
       if (step.uses && !step.uses.startsWith("./")) {
         expect(step.uses).toMatch(/@[a-f0-9]{40}(?:\s+#.*)?$/i);
       }
+    }
+  });
+
+  it("rejects a fork head returned by the pull request API", () => {
+    const workflow = parse(readFileSync(reusableWorkflowPath, "utf8")) as ReusableWorkflow;
+    const resolveScript = workflow.jobs?.["resolve-head"]?.steps?.find(
+      (step) => step.id === "head",
+    )?.run;
+    expect(resolveScript).toContain("head.repo.full_name");
+    if (resolveScript === undefined) {
+      return;
+    }
+
+    const tempDir = mkdtempSync(join(tmpdir(), "merge-verdict-reusable-head-"));
+    try {
+      const binDir = join(tempDir, "bin");
+      mkdirSync(binDir);
+      const fixturesDir = fileURLToPath(new URL("../fixtures/resolve-head/", import.meta.url));
+      const ghStub = join(binDir, "gh");
+      const sleepStub = join(binDir, "sleep");
+      copyFileSync(join(fixturesDir, "gh-stub.sh"), ghStub);
+      copyFileSync(join(fixturesDir, "sleep-stub.sh"), sleepStub);
+      chmodSync(ghStub, 0o755);
+      chmodSync(sleepStub, 0o755);
+
+      const validSha = "0123456789abcdef0123456789abcdef01234567";
+      const run = (stdout: string) => {
+        const caseDir = mkdtempSync(join(tempDir, "case-"));
+        const outputPath = join(caseDir, "output.txt");
+        const ghLogPath = join(caseDir, "gh.log");
+        const result = spawnSync("bash", ["-euo", "pipefail", "-c", resolveScript], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH ?? ""}`,
+            GITHUB_OUTPUT: outputPath,
+            GITHUB_REPOSITORY: "gordonpn/merge-verdict",
+            GITHUB_EVENT_NAME: "workflow_call",
+            PR_NUMBER: "321",
+            STUB_GH_EXIT: "0",
+            STUB_GH_STDOUT: stdout,
+            STUB_GH_LOG: ghLogPath,
+          },
+        });
+        return { result, outputPath, ghLogPath };
+      };
+
+      const fork = run(`${validSha}\tother/repo`);
+      expect(fork.result.status).toBe(1);
+      expect(fork.result.stdout).toContain("::error::Fork pull requests are not evaluated.");
+      expect(readFileSync(fork.outputPath, "utf8")).toBe(
+        "error=Fork pull requests are not evaluated.\n",
+      );
+      expect(readFileSync(fork.ghLogPath, "utf8")).toContain("head.repo.full_name");
+
+      const sameRepo = run(`${validSha}\tgordonpn/merge-verdict`);
+      expect(sameRepo.result.status).toBe(0);
+      expect(readFileSync(sameRepo.outputPath, "utf8")).toBe(`sha=${validSha}\n`);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });
