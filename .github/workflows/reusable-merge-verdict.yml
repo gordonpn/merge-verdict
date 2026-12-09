@@ -200,7 +200,8 @@ jobs:
       group: merge-verdict-publisher-${{ github.repository }}-${{ needs.resolve-head.outputs.sha }}
       cancel-in-progress: false
     steps:
-      - name: Mark merge-verdict check in progress
+      - id: mark-in-progress
+        name: Mark merge-verdict check in progress
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
@@ -210,10 +211,16 @@ jobs:
             echo "::error::Invalid resolved head SHA."
             exit 1
           fi
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+          check_id="$(gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
             -f name=merge-verdict \
             -f head_sha="$HEAD_SHA" \
-            -f status=in_progress >/dev/null
+            -f status=in_progress \
+            --jq '.id')"
+          if [[ ! "$check_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::GitHub did not return a merge-verdict check run id."
+            exit 1
+          fi
+          echo "check_id=$check_id" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -248,21 +255,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+          CHECK_ID: ${{ steps.mark-in-progress.outputs.check_id }}
           VERDICT: ${{ steps.merge-verdict.outputs.verdict }}
         run: |
           set -euo pipefail
-          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$CHECK_ID" =~ ^[0-9]+$ ]]; then
             exit 0
           fi
           if [[ -n "${VERDICT:-}" ]]; then
-            latest="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?check_name=merge-verdict" --jq '.check_runs[0].status')"
+            latest="$(gh api "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" --jq '.status')"
             if [[ "$latest" == "completed" ]]; then
               exit 0
             fi
           fi
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
-            -f name=merge-verdict \
-            -f head_sha="$HEAD_SHA" \
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" \
             -f status=completed \
             -f conclusion=failure >/dev/null
 

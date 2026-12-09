@@ -216,10 +216,15 @@ describe("reusable merge-verdict workflow", () => {
     expect(runIndex).toBeGreaterThan(invalidateIndex);
     expect(finalizeIndex).toBeGreaterThan(runIndex);
     expect(evaluateSteps[invalidateIndex]?.run).toContain("status=in_progress");
+    expect(evaluateSteps[invalidateIndex]?.run).toContain("--jq '.id'");
     expect(evaluateSteps[finalizeIndex]?.if).toBe(["$", "{{ failure() }}"].join(""));
-    expect(evaluateSteps[finalizeIndex]?.run).toContain("check_name=merge-verdict");
+    expect(evaluateSteps[finalizeIndex]?.run).toContain(
+      ["check-runs/", "$", "{CHECK_ID}"].join(""),
+    );
+    expect(evaluateSteps[finalizeIndex]?.run).toContain("--method PATCH");
     expect(evaluateSteps[finalizeIndex]?.run).toContain('"$latest" == "completed"');
     expect(evaluateSteps[finalizeIndex]?.run).toContain("conclusion=failure");
+    expect(evaluateSteps[finalizeIndex]?.run).not.toContain("check_name=merge-verdict");
 
     const verifyStep = evaluateSteps.find((step) => step.run?.includes("sha256sum -c -"));
     expect(verifyStep?.env?.BUNDLE_SHA256).toBe(
