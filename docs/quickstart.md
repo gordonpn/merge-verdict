@@ -58,7 +58,7 @@ on:
         required: true
         type: string
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   pull_request_review:
     types: [submitted, edited, dismissed]
   pull_request_review_comment:
@@ -83,11 +83,13 @@ permissions:
 jobs:
   merge-verdict:
     # Replace <release-sha> with the 40-char commit SHA of an available release tag (#314).
+    # Reusable workflow serializes its evaluate job per resolved head SHA via concurrency group.
     uses: gordonpn/merge-verdict/.github/workflows/reusable-merge-verdict.yml@<release-sha>
     with:
       allowed_workflows: "CI,CodeQL"
       config_path: ".github/merge-verdict.yml"
       fail_fast: false
+      runtime_ref: <release-sha>
       pull_request_number: ${{ (github.event_name == 'workflow_dispatch' && inputs.pull_request_number) || '' }}
 ```
 
@@ -106,7 +108,7 @@ on:
         required: true
         type: string
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   pull_request_review:
     types: [submitted, edited, dismissed]
   pull_request_review_comment:
@@ -127,8 +129,21 @@ permissions:
   issues: read
   actions: read
 
+concurrency:
+  group: merge-verdict-${{ github.event.pull_request.head.sha || github.event.check_run.head_sha || github.event.workflow_run.head_sha || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   merge-verdict:
+    if: >-
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.pull_requests != null &&
+        github.event.workflow_run.pull_requests[0] != null)) &&
+      (github.event_name != 'check_run' ||
+       (github.event.check_run.pull_requests != null &&
+        github.event.check_run.pull_requests[0] != null)) &&
+      (github.event_name != 'issue_comment' ||
+       github.event.issue.pull_request != null)
     runs-on: ubuntu-latest
     steps:
       - name: Run Merge Verdict
@@ -142,17 +157,17 @@ jobs:
           allowed-workflows: "CI,CodeQL"
 ```
 
-- **Pinning and `pull_request_number`**: Always pin third-party and Merge Verdict references to a full 40-character commit SHA (`<release-sha>`). Leaving `pull_request_number` empty on non-`workflow_dispatch` events lets `runAction` resolve the PR automatically from the triggering event payload.
-- **Permissions**: Declare least-privilege `GITHUB_TOKEN` permissions (`contents: read`, `pull-requests: read`, `checks: write`, `statuses: read`, `issues: read`, `actions: read`). Grant `pull-requests: write` (or supply a dedicated App token) only when enabling automated `APPROVE` reviews (`github_copilot` or `github_app`). Keep `actions: read` for `workflow_run` resolution and PR-Agent provenance verification.
+- **Pinning, concurrency, and non-PR filtering**: Always pin Merge Verdict references to a full 40-character commit SHA (`<release-sha>`). Leaving `pull_request_number` empty on non-`workflow_dispatch` events lets `runAction` resolve the PR automatically from the triggering event payload. The job-level `if:` condition skips non-PR `workflow_run`, `check_run`, and plain issue comment events, while `concurrency:` prevents overlapping runs from publishing out-of-order checks.
+- **Permissions and fork PRs**: Declare least-privilege `GITHUB_TOKEN` permissions (`contents: read`, `pull-requests: read`, `checks: write`, `statuses: read`, `issues: read`, `actions: read`). Grant `pull-requests: write` (or supply a dedicated App token) only when enabling automated `APPROVE` reviews (`github_copilot` or `github_app`). For PRs from external forks, `pull_request` receives a read-only token, so refresh verdicts via a maintainer `issue_comment`, `workflow_dispatch`, or the optional webhook relay ([Deployment Guide](deployment.md)).
 
 ## Step 3: Advisory-to-Required Rollout
 
 1. **Run in advisory mode first**: Keep `approval.providers: [none]` and `fail_fast: false` during initial onboarding validation. Merge `.github/merge-verdict.yml` and `.github/workflows/merge-verdict.yml` to your default branch.
-2. **Verify a green `merge-verdict` check run**: Open a test PR (or run **Actions -> merge-verdict -> Run workflow** with `pull_request_number`). Confirm that `merge-verdict` posts an in-progress check when commits or reviews arrive and transitions to `completed` with conclusion `success` once CI checks pass, configured reviewers finish on the head SHA, and review threads are resolved.
+2. **Verify a green `merge-verdict` check run**: Open a test PR (or run **Actions -> merge-verdict -> Run workflow** with `pull_request_number`). Confirm that `merge-verdict` posts an in-progress check when commits or reviews arrive and transitions to `completed` with conclusion `success` once CI checks pass, configured reviewers finish on the head SHA, and review threads are resolved. Because resolving a GitHub review thread does not emit an Actions webhook event on its own, post a PR comment, trigger **workflow_dispatch**, or configure the optional webhook bridge ([Deployment Guide](deployment.md)) if the final thread is resolved after CI and reviewers complete.
 3. **Require `merge-verdict`, verify its publisher identity, and require conversation resolution**: In repository **Settings -> Branches** (or **Rules -> Rulesets**) for your default branch:
    - Enable **Require status checks to pass before merging**, add `merge-verdict` as a required check, and explicitly select/validate the intended source App (GitHub Actions or your dedicated Merge Verdict App) so an unintended same-named check cannot satisfy the gate.
    - Enable **Require conversation resolution before merging** as an independent platform-level safeguard against evaluation races.
-4. **Enable automated endorsement when ready**: Once advisory checks look right, configure `github_copilot` or `github_app` in `.github/merge-verdict.yml` (`none` is intended only for advisory rollout or explicitly human-reviewed risk tiers). See [Approval Providers](approval-providers.md), [Deployment Guide](deployment.md), and [ADR 0002](adr/0002-authoritative-status-check-vs-pr-approval.md).
+4. **Enable automated endorsement when ready**: Once advisory checks look right and [#307](https://github.com/gordonpn/merge-verdict/issues/307) is merged to wire runtime approval dispatch (`approval-token`), configure `github_copilot` or `github_app` alongside the required token/secret wiring (`none` is intended only for advisory rollout or explicitly human-reviewed risk tiers). Changing `approval.providers` without updating token/runtime wiring will not emit formal approvals. See [Approval Providers](approval-providers.md), [Deployment Guide](deployment.md), and [ADR 0002](adr/0002-authoritative-status-check-vs-pr-approval.md).
 
 ## Troubleshooting
 
