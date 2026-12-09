@@ -488,6 +488,14 @@ describe("release workflow", () => {
     expect(unexpectedFile.status).toBe(1);
     expect(unexpectedFile.stdout).toContain("checksum lists unexpected file '../outside'");
 
+    const globLookalike = attempt({
+      parent: "base",
+      files: taggedFiles,
+      sumsBody: `${checksum("name: tagged\n")}  actionXyml\n${validSums}`,
+    });
+    expect(globLookalike.status).toBe(1);
+    expect(globLookalike.stdout).toContain("checksum lists unexpected file 'actionXyml'");
+
     const invalidDigest = attempt({
       parent: "base",
       files: taggedFiles,

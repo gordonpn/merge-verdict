@@ -264,13 +264,10 @@ jobs:
                 echo "::error::Existing tag '$RELEASE_VERSION' checksum digest for '$filename' is invalid."
                 exit 1
               fi
-              case "$filename" in
-                action.yml|dist/action.js|dist/action.js.map) ;;
-                *)
-                  echo "::error::Existing tag '$RELEASE_VERSION' checksum lists unexpected file '$filename'."
-                  exit 1
-                  ;;
-              esac
+              if [[ "$filename" != "action.yml" && "$filename" != "dist/action.js" && "$filename" != "dist/action.js.map" ]]; then
+                echo "::error::Existing tag '$RELEASE_VERSION' checksum lists unexpected file '$filename'."
+                exit 1
+              fi
               mkdir -p "$asset_dir/$(dirname -- "$filename")"
               git show "${RELEASE_VERSION}:${filename}" > "$asset_dir/$filename"
             done < "$asset_dir/SHA256SUMS.txt"
