@@ -198,9 +198,24 @@ jobs:
           fi
           if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null 2>&1; then
             git fetch --no-tags origin "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
+            (
+              cd "$STAGE_DIR"
+              sha256sum -c SHA256SUMS.txt
+            )
             tag_parent_sha="$(git rev-parse "${RELEASE_VERSION}^{commit}^")"
             if [[ "$tag_parent_sha" != "$SOURCE_SHA" ]]; then
               echo "::error::Existing tag '$RELEASE_VERSION' parent is '$tag_parent_sha', expected default-branch SHA '$SOURCE_SHA'."
+              exit 1
+            fi
+            tagged_subject="$(git log -1 --format=%s "${RELEASE_VERSION}^{commit}")"
+            expected_subject="release: publish ${RELEASE_VERSION} from ${SOURCE_SHA}"
+            if [[ "$tagged_subject" != "$expected_subject" ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' subject is '$tagged_subject', expected '$expected_subject'."
+              exit 1
+            fi
+            descendant_count="$(git rev-list --count "${SOURCE_SHA}..${RELEASE_VERSION}^{commit}")"
+            if [[ "$descendant_count" != "1" ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' is not a single commit on top of '$SOURCE_SHA' (count '$descendant_count')."
               exit 1
             fi
             tagged_bundle_sha="$(git show "${RELEASE_VERSION}:dist/action.js" | sha256sum | cut -d' ' -f1)"

@@ -192,6 +192,11 @@ describe("release workflow", () => {
     expect(publishStep?.run).toContain("gh release create");
     expect(publishStep?.run).toContain("--verify-tag");
     expect(publishStep?.run).toContain("sha256sum -c SHA256SUMS.txt");
+    expect(publishStep?.run?.match(/sha256sum -c SHA256SUMS\.txt/g)?.length).toBeGreaterThanOrEqual(
+      2,
+    );
+    expect(publishStep?.run).toContain("release: publish ");
+    expect(publishStep?.run).toContain("rev-list --count");
     expect(publishStep?.run).toContain(
       ["git show ", '"', "$", "{RELEASE_VERSION}:SHA256SUMS.txt", '"'].join(""),
     );
