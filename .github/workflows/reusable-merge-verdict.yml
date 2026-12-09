@@ -91,7 +91,7 @@ jobs:
         !endsWith(github.event.review.user.login, '[bot]') &&
         github.event.review.user.login == github.event.sender.login &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association))) &&
-      ((github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment') ||
+      ((github.event_name != 'pull_request' && github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment') ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.event_name == 'workflow_dispatch' ||
        github.event.pull_request.number != null ||
@@ -290,3 +290,18 @@ jobs:
           INPUT_ALLOWED-WORKFLOWS: ${{ inputs.allowed_workflows }}
           MERGE_VERDICT_LOCKED_HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
         run: node dist/action.js
+
+      - name: Finalize merge-verdict check on unhandled failure
+        if: ${{ failure() && steps.merge-verdict.outcome == 'failure' && steps.merge-verdict.outputs.verdict == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+              -f name=merge-verdict \
+              -f head_sha="$HEAD_SHA" \
+              -f status=completed \
+              -f conclusion=failure >/dev/null
+          fi
