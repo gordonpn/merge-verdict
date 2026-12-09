@@ -168,28 +168,23 @@ describe("automatic verdict workflow routing", () => {
     };
 
     expect(workflow.on?.pull_request_target).toBeUndefined();
+    expect(workflow.on?.pull_request_review_comment).toBeUndefined();
     expect(Object.keys(workflow.on ?? {}).sort()).toEqual([
       "check_run",
       "issue_comment",
       "pull_request_review",
-      "pull_request_review_comment",
       "workflow_dispatch",
       "workflow_run",
     ]);
     expect(workflow.on?.pull_request_review?.types).toEqual(["submitted", "edited", "dismissed"]);
-    expect(workflow.on?.pull_request_review_comment?.types).toEqual([
-      "created",
-      "edited",
-      "deleted",
-    ]);
     expect(workflow.on?.issue_comment?.types).toEqual(["created", "edited", "deleted"]);
     expect(workflow.on?.check_run?.types).toEqual(["completed"]);
     expect(workflow.on?.workflow_run?.types).toEqual(["completed"]);
 
     const resolveIf = workflow.jobs?.["resolve-head"]?.if ?? "";
-    expect(resolveIf).toContain(
-      "((github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment') ||",
-    );
+    expect(resolveIf).toContain("(github.event_name != 'pull_request_review' ||");
+    expect(resolveIf).toContain("(github.event_name != 'issue_comment' ||");
+    expect(resolveIf).not.toContain("pull_request_review_comment");
     expect(resolveIf).toContain(
       "github.event.pull_request.head.repo.full_name == github.repository",
     );

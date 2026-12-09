@@ -2,6 +2,14 @@
 
 This document records non-obvious engineering and implementation decisions made in Merge Verdict, ordered newest first. Major architectural decisions that are expensive to reverse are promoted to formal Architecture Decision Records under `docs/adr/`.
 
+## 2026-12-09: Omit pull_request_review_comment from the repository workflow
+
+- Decision: Remove `pull_request_review_comment` from `.github/workflows/merge-verdict.yml` (`on:` triggers and `jobs.resolve-head.if`), while keeping `pull_request_review_comment` validation intact in `src/action/index.ts` and `tests/action/index.test.ts` for custom workflows.
+- Rationale: Resolving multiple inline review threads emits rapid `pull_request_review_comment` bursts on the same head SHA. Because GitHub Actions retains at most one active job and one pending job per concurrency group, queuing three or more runs evicts intermediate pending `runner / merge-verdict` jobs as `cancelled` on the PR commit and leaves GitHub reporting `mergeStateStatus: UNSTABLE` even when `merge-verdict` passes, while also consuming installation API rate limits in `resolve-head`.
+- Accepted trade-offs: Inline review comment creation, edits, or deletions alone no longer auto-trigger `.github/workflows/merge-verdict.yml`; re-evaluation happens on commits, `pull_request_review`, collaborator `issue_comment`, `workflow_run`/`check_run` completions, `workflow_dispatch`, or the optional webhook relay for `pull_request_review_thread`.
+- Rejected alternatives: Auto-deleting superseded cancelled runs at the end of `evaluate` requires escalating `evaluate` from `actions: read` to `actions: write`, weakening least privilege; keeping `pull_request_review_comment` in the repository workflow preserves the burst cancellation and rate-limit issue.
+- Evidence: `tests/action/workflow.test.ts` verifies the absence of `pull_request_review_comment` in `.github/workflows/merge-verdict.yml` and updated `jobs.resolve-head.if` gates, while existing `tests/action/index.test.ts` coverage preserves runtime validation.
+
 ## 2026-12-05: Omit pull_request_target from the public-repository workflow
 
 - Decision: Remove `pull_request_target` from `.github/workflows/merge-verdict.yml` and keep the pinned trigger set to `workflow_dispatch`, `pull_request_review`, `pull_request_review_comment`, `issue_comment`, `check_run`, and `workflow_run`.
