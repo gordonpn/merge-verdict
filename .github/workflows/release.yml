@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: runner / release-verify
@@ -26,6 +30,7 @@ jobs:
     outputs:
       source_sha: ${{ steps.stage.outputs.source_sha }}
       artifact_name: ${{ steps.stage.outputs.artifact_name }}
+      bundle_sha256: ${{ steps.stage.outputs.bundle_sha256 }}
     steps:
       - name: Validate release version format and default branch ref
         env:
@@ -118,10 +123,12 @@ jobs:
             cd "$stage_dir"
             sha256sum action.yml dist/action.js dist/action.js.map > SHA256SUMS.txt
           )
+          bundle_sha256="$(sha256sum "$stage_dir/dist/action.js" | cut -d' ' -f1)"
           source_sha="$(git rev-parse HEAD)"
           {
             echo "stage_dir=$stage_dir"
             echo "source_sha=$source_sha"
+            echo "bundle_sha256=$bundle_sha256"
             echo "artifact_name=merge-verdict-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           } >> "$GITHUB_OUTPUT"
 
@@ -136,30 +143,49 @@ jobs:
   publish:
     name: runner / release-publish
     needs: verify
-    if: ${{ inputs.dry_run != true && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    if: ${{ inputs.dry_run == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - name: Checkout verified default-branch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: true
+
       - name: Download verified release bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.verify.outputs.artifact_name }}
-          path: release-stage
+          path: ${{ runner.temp }}/release-stage
 
-      - name: Verify release checksums
+      - name: Verify release checksums and cross-job bundle provenance
+        env:
+          STAGE_DIR: ${{ runner.temp }}/release-stage
+          EXPECTED_BUNDLE_SHA256: ${{ needs.verify.outputs.bundle_sha256 }}
         run: |
           set -euo pipefail
-          cd release-stage
-          sha256sum -c SHA256SUMS.txt
+          if [[ ! "$EXPECTED_BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid verified bundle SHA-256 digest '$EXPECTED_BUNDLE_SHA256'."
+            exit 1
+          fi
+          (
+            cd "$STAGE_DIR"
+            sha256sum -c SHA256SUMS.txt
+          )
+          printf '%s  %s/dist/action.js\n' "$EXPECTED_BUNDLE_SHA256" "$STAGE_DIR" | sha256sum -c -
 
-      - name: Tag default-branch commit and publish GitHub Release
+      - name: Create parent-linked release tag and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ inputs.version }}
           SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EXPECTED_BUNDLE_SHA256: ${{ needs.verify.outputs.bundle_sha256 }}
+          STAGE_DIR: ${{ runner.temp }}/release-stage
         run: |
           set -euo pipefail
           if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -175,32 +201,48 @@ jobs:
             echo "::error::GitHub Release '$RELEASE_VERSION' already exists."
             exit 1
           fi
-          existing_tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_VERSION}" --jq '.object.sha' 2>/dev/null || true)"
-          tag_args=(--target "$SOURCE_SHA")
-          if [[ -n "$existing_tag_sha" ]]; then
-            tag_commit_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_VERSION}" --jq '.sha')"
-            if [[ "$tag_commit_sha" != "$SOURCE_SHA" ]]; then
-              echo "::error::Existing tag '$RELEASE_VERSION' resolves to '$tag_commit_sha', expected default-branch SHA '$SOURCE_SHA'."
+          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null 2>&1; then
+            git fetch --no-tags origin "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
+            tag_parent_sha="$(git rev-parse "${RELEASE_VERSION}^{commit}^")"
+            if [[ "$tag_parent_sha" != "$SOURCE_SHA" ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' parent is '$tag_parent_sha', expected default-branch SHA '$SOURCE_SHA'."
               exit 1
             fi
-            tag_args=(--verify-tag)
+            tagged_bundle_sha="$(git show "${RELEASE_VERSION}:dist/action.js" | sha256sum | cut -d' ' -f1)"
+            if [[ "$tagged_bundle_sha" != "$EXPECTED_BUNDLE_SHA256" ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' bundle digest '$tagged_bundle_sha' does not match verified digest '$EXPECTED_BUNDLE_SHA256'."
+              exit 1
+            fi
+          else
+            mkdir -p dist
+            cp "$STAGE_DIR/dist/action.js" dist/action.js
+            cp "$STAGE_DIR/dist/action.js.map" dist/action.js.map
+            cp "$STAGE_DIR/SHA256SUMS.txt" SHA256SUMS.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f dist/action.js dist/action.js.map SHA256SUMS.txt
+            git commit -q -m "release: publish $RELEASE_VERSION from $SOURCE_SHA"
+            git tag -a "$RELEASE_VERSION" -m "Merge Verdict $RELEASE_VERSION (source $SOURCE_SHA)"
+            git push origin "refs/tags/${RELEASE_VERSION}"
           fi
           release_notes="$(mktemp "${RUNNER_TEMP:-/tmp}/merge-verdict-notes-XXXXXX.md")"
           trap 'rm -f "${release_notes:-}"' EXIT
           {
-            echo "Automated release \`$RELEASE_VERSION\` verified from default branch commit \`$SOURCE_SHA\`."
+            echo "Automated release \`$RELEASE_VERSION\` built from default branch commit \`$SOURCE_SHA\`."
+            echo ""
+            echo "The tagged release commit embeds \`dist/action.js\`, \`dist/action.js.map\`, and \`SHA256SUMS.txt\` directly on top of \`$SOURCE_SHA\` without advancing \`$DEFAULT_BRANCH\`."
             echo ""
             echo "### SHA-256 Checksums"
             echo ""
             echo '```text'
-            cat release-stage/SHA256SUMS.txt
+            cat "$STAGE_DIR/SHA256SUMS.txt"
             echo '```'
           } > "$release_notes"
           gh release create "$RELEASE_VERSION" \
-            release-stage/action.yml \
-            release-stage/dist/action.js \
-            release-stage/dist/action.js.map \
-            release-stage/SHA256SUMS.txt \
-            "${tag_args[@]}" \
+            "$STAGE_DIR/action.yml" \
+            "$STAGE_DIR/dist/action.js" \
+            "$STAGE_DIR/dist/action.js.map" \
+            "$STAGE_DIR/SHA256SUMS.txt" \
+            --verify-tag \
             --title "Merge Verdict $RELEASE_VERSION" \
             --notes-file "$release_notes"

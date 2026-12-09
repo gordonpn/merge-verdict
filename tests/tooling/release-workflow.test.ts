@@ -21,6 +21,10 @@ interface WorkflowStep {
 interface ReleaseWorkflow {
   readonly name?: string;
   readonly permissions?: Record<string, string>;
+  readonly concurrency?: {
+    readonly group?: string;
+    readonly "cancel-in-progress"?: boolean;
+  };
   readonly on?: {
     readonly workflow_dispatch?: {
       readonly inputs?: Record<
@@ -67,11 +71,15 @@ describe("release workflow", () => {
 
     expect(workflow.name).toBe("release");
     expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(workflow.concurrency).toEqual({
+      group: ["release-", "$", "{{ inputs.version }}"].join(""),
+      "cancel-in-progress": false,
+    });
     expect(inputs?.version).toMatchObject({ required: true, type: "string" });
     expect(inputs?.dry_run).toMatchObject({ required: false, type: "boolean", default: true });
   });
 
-  it("validates semver and default branch in read-only verify job before publish job runs", () => {
+  it("validates semver and default branch in read-only verify job before parent-linked tag publish", () => {
     const workflow = parse(readFileSync(releaseWorkflowPath, "utf8")) as ReleaseWorkflow;
     const verify = workflow.jobs?.verify;
     const publish = workflow.jobs?.publish;
@@ -79,9 +87,12 @@ describe("release workflow", () => {
     const publishSteps = publish?.steps ?? [];
 
     expect(verify?.permissions).toEqual({ contents: "read" });
+    expect(verify?.outputs?.bundle_sha256).toBe(
+      ["$", "{{ steps.stage.outputs.bundle_sha256 }}"].join(""),
+    );
     expect(publish?.needs).toBe("verify");
     expect(publish?.permissions).toEqual({ contents: "write" });
-    expect(publish?.if).toContain("inputs.dry_run != true");
+    expect(publish?.if).toContain("inputs.dry_run == false");
     expect(publish?.if).toContain(
       "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
     );
@@ -152,31 +163,46 @@ describe("release workflow", () => {
 
     const stageStep = verifySteps.find((step) => step.id === "stage");
     expect(stageStep?.run).toContain("MERGE_VERDICT_DISABLE_AUTORUN=true");
-    expect(stageStep?.run).toContain("action.yml");
-    expect(stageStep?.run).toContain("dist/action.js");
-    expect(stageStep?.run).toContain("dist/action.js.map");
+    expect(stageStep?.run).toContain("bundle_sha256=");
     expect(stageStep?.run).toContain("SHA256SUMS.txt");
     expect(stageStep?.run).not.toContain("git init");
 
-    const checksumStep = publishSteps.find((step) => step.name === "Verify release checksums");
+    const publishCheckout = publishSteps.find((step) => step.uses?.startsWith("actions/checkout"));
+    expect(publishCheckout?.with).toMatchObject({
+      ref: ["$", "{{ needs.verify.outputs.source_sha }}"].join(""),
+      "fetch-depth": 0,
+      "persist-credentials": true,
+    });
+
+    const checksumStep = publishSteps.find(
+      (step) => step.name === "Verify release checksums and cross-job bundle provenance",
+    );
+    expect(checksumStep?.env?.EXPECTED_BUNDLE_SHA256).toBe(
+      ["$", "{{ needs.verify.outputs.bundle_sha256 }}"].join(""),
+    );
     expect(checksumStep?.run).toContain("sha256sum -c SHA256SUMS.txt");
 
     const publishStep = publishSteps.find(
-      (step) => step.name === "Tag default-branch commit and publish GitHub Release",
+      (step) => step.name === "Create parent-linked release tag and publish GitHub Release",
     );
     expect(publishStep?.env?.SOURCE_SHA).toBe(
       ["$", "{{ needs.verify.outputs.source_sha }}"].join(""),
     );
     expect(publishStep?.run).toContain("gh release view");
     expect(publishStep?.run).toContain("gh release create");
-    expect(publishStep?.run).toContain("--target");
     expect(publishStep?.run).toContain("--verify-tag");
-    expect(publishStep?.run).not.toContain("git push");
+    expect(publishStep?.run).toContain('git push origin "refs/tags/${RELEASE_VERSION}"');
+    expect(publishStep?.run).not.toContain("git init");
     expect(publishStep?.run).not.toContain("http.extraheader");
 
     for (const step of [...verifySteps, ...publishSteps]) {
       if (step.run) {
-        expect(step.run).not.toMatch(/\bgit\s+push\b/);
+        const pushMatches = step.run.match(/git\s+push[^\n]*/g) ?? [];
+        for (const pushLine of pushMatches) {
+          expect(pushLine).toContain("refs/tags/");
+          expect(pushLine).not.toContain("refs/heads/");
+          expect(pushLine).not.toMatch(/\b(main|master)\b/);
+        }
       }
       if (step.uses && !step.uses.startsWith("./")) {
         expect(step.uses).toMatch(/@[a-f0-9]{40}(?:\s+#.*)?$/i);
