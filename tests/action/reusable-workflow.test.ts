@@ -98,10 +98,10 @@ describe("reusable merge-verdict workflow", () => {
       default: false,
     });
     expect(callConfig?.inputs?.pull_request_number).toMatchObject({
-      required: false,
+      required: true,
       type: "string",
-      default: "",
     });
+    expect(callConfig?.inputs?.pull_request_number?.default).toBeUndefined();
     expect(callConfig?.inputs?.runtime_ref).toMatchObject({
       required: true,
       type: "string",
@@ -112,21 +112,20 @@ describe("reusable merge-verdict workflow", () => {
     });
   });
 
-  it("excludes self-workflows in workflow_run gate without hardcoding consumer CI names", () => {
+  it("filters self-bot actors without reading the caller event payload", () => {
     const workflow = parse(readFileSync(reusableWorkflowPath, "utf8")) as ReusableWorkflow;
     const gate = workflow.jobs?.["resolve-head"]?.if ?? "";
+    const headStep = workflow.jobs?.["resolve-head"]?.steps?.find((step) => step.id === "head");
 
-    expect(gate).toContain("github.event.workflow_run.name != 'merge-verdict'");
-    expect(gate).toContain("github.event.workflow_run.name != 'runner / merge-verdict'");
-    expect(gate).toContain("github.event.workflow_run.name != github.workflow");
-    expect(gate).toContain("github.event.pull_request.head.repo.full_name == github.repository");
-    expect(gate).toContain("github.event_name == 'workflow_call'");
-    expect(gate).toContain("github.event_name != 'pull_request'");
-    expect(gate).toContain(
-      "github.event.workflow_run.head_repository.full_name == github.repository",
-    );
-    expect(gate).not.toContain("DeepSeek Review");
-    expect(gate).not.toContain("PR-Agent");
+    expect(gate).toContain("github.actor != 'merge-verdict[bot]'");
+    expect(gate).toContain("github.actor != 'github-actions[bot]'");
+    expect(gate).toContain("github.actor != 'dependabot[bot]'");
+    expect(gate).not.toContain("github.event.pull_request");
+    expect(gate).not.toContain("github.event.workflow_run");
+    expect(gate).not.toContain("github.event.check_run");
+    expect(headStep?.env?.PR_NUMBER).toBe(["$", "{{ inputs.pull_request_number }}"].join(""));
+    expect(headStep?.run).toContain("head.repo.full_name");
+    expect(headStep?.run).not.toContain("github.event");
   });
 
   it("serializes evaluate after resolve-head, validates runtime SHA, invalidates check, and pins external actions", () => {
@@ -147,14 +146,22 @@ describe("reusable merge-verdict workflow", () => {
       actions: "read",
     });
     expect(evaluate?.concurrency).toEqual({
-      group: ["merge-verdict-publisher-", "$", "{{ needs.resolve-head.outputs.sha }}"].join(""),
+      group: [
+        "merge-verdict-publisher-",
+        "$",
+        "{{ github.repository }}-",
+        "$",
+        "{{ needs.resolve-head.outputs.sha }}",
+      ].join(""),
       "cancel-in-progress": false,
     });
 
     const headStep = resolveSteps.find((step) => step.id === "head");
     expect(headStep?.run).toContain("HTTP 403");
     expect(headStep?.run).toContain("rate limit");
-    expect(headStep?.run).toContain("workflow_dispatch requires a canonical pull_request_number.");
+    expect(headStep?.run).toContain(
+      "reusable-merge-verdict requires a canonical pull_request_number.",
+    );
 
     const validateStep = resolveSteps.find((step) => step.name === "Validate runtime reference");
     expect(validateStep?.env?.RUNTIME_REF).toBe(["$", "{{ inputs.runtime_ref }}"].join(""));
@@ -195,9 +202,9 @@ describe("reusable merge-verdict workflow", () => {
     expect(runIndex).toBeGreaterThan(invalidateIndex);
     expect(finalizeIndex).toBeGreaterThan(runIndex);
     expect(evaluateSteps[invalidateIndex]?.run).toContain("status=in_progress");
-    expect(evaluateSteps[finalizeIndex]?.if).toContain("failure()");
-    expect(evaluateSteps[finalizeIndex]?.if).toContain("steps.merge-verdict.outputs.verdict == ''");
-    expect(evaluateSteps[finalizeIndex]?.if).not.toContain("steps.merge-verdict.outcome");
+    expect(evaluateSteps[finalizeIndex]?.if).toBe(["$", "{{ failure() }}"].join(""));
+    expect(evaluateSteps[finalizeIndex]?.run).toContain("check_name=merge-verdict");
+    expect(evaluateSteps[finalizeIndex]?.run).toContain('"$latest" == "completed"');
     expect(evaluateSteps[finalizeIndex]?.run).toContain("conclusion=failure");
 
     const verifyStep = evaluateSteps.find((step) => step.run?.includes("sha256sum -c -"));

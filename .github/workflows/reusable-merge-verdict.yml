@@ -1,9 +1,9 @@
 name: reusable-merge-verdict
 
-# Reusable caller workflows declare only `on: workflow_call`. Callers must declare
-# their own repository triggers (pull_request, pull_request_review,
-# pull_request_review_comment, issue_comment, check_run, workflow_run,
-# workflow_dispatch) and grant at least:
+# Reusable caller workflows declare only `on: workflow_call`. GitHub does not
+# forward the caller event payload, so callers own event, review, and check_run
+# filters and pass pull_request_number explicitly. This workflow rejects self-bot
+# actors via github.actor and fork heads via the pulls API. Callers grant at least:
 #   contents: read, pull-requests: read, checks: write, statuses: read,
 #   issues: read, actions: read
 # because GitHub Actions reusable workflows cannot exceed caller permission ceilings.
@@ -27,10 +27,9 @@ on:
         type: boolean
         default: false
       pull_request_number:
-        description: "Target pull request number forwarded from manual workflow_dispatch runs"
-        required: false
+        description: "Pull request number in the caller repository. workflow_call does not receive the caller event, so this input is required."
+        required: true
         type: string
-        default: ""
       runtime_ref:
         description: "Immutable 40-character commit SHA of gordonpn/merge-verdict to execute (match the commit SHA pinned in uses:)"
         required: true
@@ -60,74 +59,20 @@ jobs:
       error: ${{ steps.head.outputs.error }}
       artifact_name: ${{ steps.bundle-digest.outputs.artifact_name }}
       bundle_sha256: ${{ steps.bundle-digest.outputs.sha256 }}
-    # Filter self-bots (merge-verdict, github-actions, dependabot) at the workflow gate.
-    # Configured third-party bot reviews evaluate via ALLOWED_REVIEWER_BOTS in the engine.
-    # Caller workflow_run names pass through to the Action runtime (INPUT_ALLOWED-WORKFLOWS) while excluding self-workflows and fork heads.
+    # github.actor is the caller trigger actor. Event payload fields are absent on workflow_call.
     if: |
-      (github.event_name == 'workflow_run' || github.event_name == 'check_run' ||
-        (github.actor != 'merge-verdict[bot]' &&
-         github.actor != 'merge-verdict' &&
-         github.actor != 'github-actions[bot]' &&
-         github.actor != 'github-actions' &&
-         github.actor != 'dependabot[bot]' &&
-         github.actor != 'dependabot')) &&
-      ((github.event_name != 'issue_comment' && github.event_name != 'pull_request_review_comment') ||
-       (!endsWith(github.actor, '[bot]') &&
-        !endsWith(github.event.comment.user.login, '[bot]') &&
-        github.event.comment.user.login == github.event.sender.login &&
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))) &&
-      (github.event_name != 'pull_request_review' ||
-       (github.event.action == 'dismissed' &&
-        github.event.sender.type == 'User' &&
-        !endsWith(github.actor, '[bot]') &&
-        !endsWith(github.event.sender.login, '[bot]')) ||
-       (github.event.action != 'dismissed' &&
-        github.event.review.user.type == 'Bot' &&
-        contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.event.review.user.login) &&
-        (!endsWith(github.actor, '[bot]') || contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.actor)) &&
-        (github.event.sender.type != 'Bot' || contains(fromJSON('["coderabbitai","coderabbitai[bot]","sourcery-ai","sourcery-ai[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector","chatgpt-codex-connector[bot]"]'), github.event.sender.login))) ||
-       (github.event.review.user.type == 'User' &&
-        github.event.sender.type == 'User' &&
-        !endsWith(github.event.review.user.login, '[bot]') &&
-        github.event.review.user.login == github.event.sender.login &&
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association))) &&
-      ((github.event_name != 'pull_request' && github.event_name != 'pull_request_review' && github.event_name != 'pull_request_review_comment') ||
-       github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name == 'workflow_dispatch' ||
-       github.event_name == 'workflow_call' ||
-       github.event.pull_request.number != null ||
-       (github.event.issue.pull_request != null && github.event.issue.number != null) ||
-       (github.event.check_run.pull_requests != null && github.event.check_run.pull_requests[0] != null && github.event.check_run.pull_requests[0].number != null && github.event.check_run.pull_requests[1] == null) ||
-       (github.event.workflow_run.pull_requests != null && github.event.workflow_run.pull_requests[0] != null && github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1] == null)) &&
-      (github.event_name != 'check_run' ||
-        (github.event.check_run.name != 'merge-verdict' &&
-         github.event.check_run.name != 'runner / merge-verdict' &&
-         (github.event.check_run.app == null ||
-          github.event.check_run.app.slug == null ||
-          (github.event.check_run.app.slug != 'github-actions' &&
-           github.event.check_run.app.slug != 'GitHub-Actions' &&
-           github.event.check_run.app.slug != 'merge-verdict')) &&
-         (github.event.sender.type != 'Bot' ||
-          (github.event.check_run.app != null &&
-           github.event.check_run.app.slug != null &&
-           github.event.check_run.app.slug != '')))) &&
-      (github.event_name != 'workflow_run' ||
-        (github.event.workflow_run.name != 'merge-verdict' &&
-         github.event.workflow_run.name != 'runner / merge-verdict' &&
-         github.event.workflow_run.name != github.workflow &&
-         github.event.workflow_run.head_repository.full_name == github.repository))
+      github.actor != 'merge-verdict[bot]' &&
+      github.actor != 'merge-verdict' &&
+      github.actor != 'github-actions[bot]' &&
+      github.actor != 'github-actions' &&
+      github.actor != 'dependabot[bot]' &&
+      github.actor != 'dependabot'
     steps:
       - id: head
         name: Resolve the publication head
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: >-
-            ${{ inputs.pull_request_number ||
-                github.event.inputs.pull_request_number ||
-                github.event.pull_request.number ||
-                (github.event_name == 'issue_comment' && github.event.issue.number) ||
-                (github.event_name == 'check_run' && github.event.check_run.pull_requests[0].number) ||
-                (github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].number) }}
+          PR_NUMBER: ${{ inputs.pull_request_number }}
         run: |
           fail_resolution() {
             local message="$1"
@@ -147,10 +92,7 @@ jobs:
             exit 1
           }
           if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            if [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ]]; then
-              fail_resolution "workflow_dispatch requires a canonical pull_request_number."
-            fi
-            fail_resolution "Expected a canonical positive pull request number."
+            fail_resolution "reusable-merge-verdict requires a canonical pull_request_number."
           fi
           for delay in 1 2 0; do
             if meta="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.head.sha, .head.repo.full_name] | @tsv' 2>&1)"; then
@@ -255,7 +197,7 @@ jobs:
       issues: read
       actions: read
     concurrency:
-      group: merge-verdict-publisher-${{ needs.resolve-head.outputs.sha }}
+      group: merge-verdict-publisher-${{ github.repository }}-${{ needs.resolve-head.outputs.sha }}
       cancel-in-progress: false
     steps:
       - name: Mark merge-verdict check in progress
@@ -302,16 +244,24 @@ jobs:
         run: node dist/action.js
 
       - name: Finalize merge-verdict check on unhandled failure
-        if: ${{ failure() && steps.merge-verdict.outputs.verdict == '' }}
+        if: ${{ failure() }}
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+          VERDICT: ${{ steps.merge-verdict.outputs.verdict }}
         run: |
           set -euo pipefail
-          if [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
-              -f name=merge-verdict \
-              -f head_sha="$HEAD_SHA" \
-              -f status=completed \
-              -f conclusion=failure >/dev/null
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            exit 0
           fi
+          if [[ -n "${VERDICT:-}" ]]; then
+            latest="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?check_name=merge-verdict" --jq '.check_runs[0].status')"
+            if [[ "$latest" == "completed" ]]; then
+              exit 0
+            fi
+          fi
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+            -f name=merge-verdict \
+            -f head_sha="$HEAD_SHA" \
+            -f status=completed \
+            -f conclusion=failure >/dev/null
