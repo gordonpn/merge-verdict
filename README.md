@@ -25,6 +25,8 @@ Octokit review operations and `publishPullRequestApproval` for provider dispatch
 Ownership attestation and deployment-specific capabilities remain caller supplied;
 see the [approval provider contract](docs/approval-providers.md).
 
+To onboard a repository in two files, start with the [Quickstart Guide](docs/quickstart.md).
+
 ## What Merge Verdict Does and Does Not Do
 
 ### What It Does
