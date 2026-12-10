@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { GraphqlResponseError, graphql } from "@octokit/graphql";
 import { Octokit } from "@octokit/rest";
 import type { CheckRunConclusion, CheckRunStatus } from "../models/check-run.js";
+import { commentContainsWaiverCommand } from "../policy/waivers.js";
 import {
   type CollectorRetryOptions,
   createRetryRequest,
@@ -954,8 +955,6 @@ async function getPolicyContent(
 }
 
 const MAX_WAIVER_AUTHOR_PERMISSION_LOOKUPS = 20;
-const WAIVER_COMMAND_PATTERN =
-  /\/merge-verdict\s+waive\s+(?:reviewer|finding)\s+\S+\s+sha\s+[0-9a-fA-F]{40}\s+--reason\s+\S/;
 
 interface WaiverPermissionSubject {
   readonly body?: string | null;
@@ -964,7 +963,7 @@ interface WaiverPermissionSubject {
 }
 
 function commentMayContainWaiver(comment: WaiverPermissionSubject): boolean {
-  return typeof comment.body === "string" && WAIVER_COMMAND_PATTERN.test(comment.body);
+  return typeof comment.body === "string" && commentContainsWaiverCommand(comment.body);
 }
 
 function parseRepositoryPermission(value: unknown): GitHubRepositoryPermission | undefined {

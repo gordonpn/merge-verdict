@@ -603,6 +603,59 @@ describe("GitHubCollector", () => {
     ).toBeUndefined();
   });
 
+  it("looks up parser-accepted waiver commands and ignores fenced examples", async () => {
+    const standard = createStandardFetch();
+    const lookedUp: string[] = [];
+    const variant = `/Merge-Verdict WAIVE finding example-1 SHA ${WAIVER_SHA} --REASON because case`;
+    const fenced = `\`\`\`\n${waiverCommand(2)}\n\`\`\``;
+    const quoted = `> ${waiverCommand(3)}`;
+    const html = `/merge-verdict <!-- note --> waive finding example-4 sha ${WAIVER_SHA} --reason because html`;
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const username = collaboratorPermissionLogin(url);
+      if (username !== null) {
+        lookedUp.push(username);
+        return jsonResponse({ permission: "write" }, {}, url.href);
+      }
+      if (url.pathname.endsWith(`/issues/${pullRequestNumber}/comments`)) {
+        return jsonResponse(
+          [
+            createPermissionComment(1, "fenced-user", "OWNER", "User", fenced),
+            createPermissionComment(2, "quoted-user", "OWNER", "User", quoted),
+            createPermissionComment(3, "case-user", "MEMBER", "User", variant),
+            createPermissionComment(4, "html-user", "COLLABORATOR", "User", html),
+          ],
+          {},
+          url.href,
+        );
+      }
+      return standard.fetcher(input, init);
+    };
+
+    const result = await createCollector(fetcher).collectPullRequest({
+      ...repository,
+      pullRequestNumber,
+    });
+
+    expect(lookedUp).toEqual(["case-user", "html-user"]);
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "case-user")
+        ?.authorPermission,
+    ).toBe("write");
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "html-user")
+        ?.authorPermission,
+    ).toBe("write");
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "fenced-user")
+        ?.authorPermission,
+    ).toBeUndefined();
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "quoted-user")
+        ?.authorPermission,
+    ).toBeUndefined();
+  });
+
   it("collects body and verified head ancestors independently of evaluation SHA", async () => {
     const standard = createStandardFetch();
     const ancestryRequests: URL[] = [];
