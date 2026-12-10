@@ -954,10 +954,17 @@ async function getPolicyContent(
 }
 
 const MAX_WAIVER_AUTHOR_PERMISSION_LOOKUPS = 20;
+const WAIVER_COMMAND_PATTERN =
+  /\/merge-verdict\s+waive\s+(?:reviewer|finding)\s+\S+\s+sha\s+[0-9a-fA-F]{40}\s+--reason\s+\S/;
 
 interface WaiverPermissionSubject {
+  readonly body?: string | null;
   readonly user?: { readonly login?: string | null; readonly type?: string | null } | null;
   readonly author_association?: string | null;
+}
+
+function commentMayContainWaiver(comment: WaiverPermissionSubject): boolean {
+  return typeof comment.body === "string" && WAIVER_COMMAND_PATTERN.test(comment.body);
 }
 
 function parseRepositoryPermission(value: unknown): GitHubRepositoryPermission | undefined {
@@ -1030,6 +1037,9 @@ async function collectWaiverAuthorPermissions(
   const seen = new Set<string>();
   let lookups = 0;
   for (const comment of comments) {
+    if (!commentMayContainWaiver(comment)) {
+      continue;
+    }
     const login = waiverPermissionLogin(comment);
     if (login === null) {
       continue;

@@ -32,6 +32,7 @@ export interface FingerprintComment {
   readonly id: string | number;
   readonly updatedAt: string | null;
   readonly bodyDigest: string | null;
+  readonly authorPermission?: string | null;
 }
 
 /** Input fields required to compute a deterministic state fingerprint. */
@@ -135,7 +136,12 @@ export function computeStateFingerprint(input: StateFingerprintInput): string {
 
   const normalizeComments = (comments: readonly FingerprintComment[]) =>
     comments
-      .map(({ id, updatedAt, bodyDigest }) => ({ id, updatedAt, bodyDigest }))
+      .map(({ id, updatedAt, bodyDigest, authorPermission }) => ({
+        id,
+        updatedAt,
+        bodyDigest,
+        ...(authorPermission === undefined ? {} : { authorPermission }),
+      }))
       .sort((a, b) => compareCodeUnits(String(a.id), String(b.id)));
   const conversationComments = normalizeComments(input.conversationComments ?? []);
   const reviewThreads = (input.reviewThreads ?? [])

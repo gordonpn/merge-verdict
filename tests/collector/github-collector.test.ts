@@ -68,15 +68,22 @@ function collaboratorPermissionLogin(url: URL): string | null {
   return match?.[1] ?? null;
 }
 
+const WAIVER_SHA = "a".repeat(40);
+
+function waiverCommand(id: number): string {
+  return `/merge-verdict waive finding example-${id} sha ${WAIVER_SHA} --reason because ${id}`;
+}
+
 function createPermissionComment(
   id: number,
   login: string,
   association: string,
   type: string | null = "User",
+  body = `comment ${id}`,
 ): object {
   return {
     id,
-    body: `comment ${id}`,
+    body,
     user: type === null ? { login } : { login, type },
     author_association: association,
     created_at: "2026-10-01T12:00:00Z",
@@ -361,7 +368,7 @@ describe("GitHubCollector", () => {
       requests.filter((url) =>
         decodeURIComponent(url.pathname).endsWith("/collaborators/review-bot/permission"),
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     expect(result.reviews.map((review) => review.state)).toEqual(["APPROVED", "CHANGES_REQUESTED"]);
     expect(result.checkRuns.map((run) => run.name)).toEqual(["tests", "lint"]);
     expect(result.checkRuns[0]?.output).toEqual({
@@ -494,7 +501,13 @@ describe("GitHubCollector", () => {
       if (url.pathname.endsWith(`/issues/${pullRequestNumber}/comments`)) {
         return jsonResponse(
           cases.map((entry) =>
-            createPermissionComment(entry.id, entry.login, entry.association, entry.type),
+            createPermissionComment(
+              entry.id,
+              entry.login,
+              entry.association,
+              entry.type,
+              waiverCommand(entry.id),
+            ),
           ),
           {},
           url.href,
@@ -525,6 +538,9 @@ describe("GitHubCollector", () => {
     expect(attempts.has("no-type")).toBe(false);
     expect(attempts.has("stranger")).toBe(false);
     expect(result.repository).toBe("octocat/hello-world");
+    expect(result.headSha).toBe("head-sha");
+    expect(result.reviews.map((review) => review.state)).toEqual(["APPROVED", "CHANGES_REQUESTED"]);
+    expect(result.checkRuns.map((run) => run.name)).toEqual(["tests", "lint"]);
   });
 
   it("caps collaborator permission lookups and leaves later authors unknown", async () => {
@@ -541,9 +557,20 @@ describe("GitHubCollector", () => {
       if (url.pathname.endsWith(`/issues/${pullRequestNumber}/comments`)) {
         return jsonResponse(
           [
-            createPermissionComment(1, "helper[bot]", "OWNER"),
-            ...logins.map((login, index) => createPermissionComment(index + 2, login, "OWNER")),
-            createPermissionComment(100, "user-0", "OWNER"),
+            createPermissionComment(1, "helper[bot]", "OWNER", "User", waiverCommand(1)),
+            ...logins
+              .slice(0, 20)
+              .map((login, index) => createPermissionComment(index + 2, login, "OWNER")),
+            createPermissionComment(30, "user-20", "OWNER", "User", waiverCommand(30)),
+            ...logins.map((login, index) =>
+              createPermissionComment(
+                index + 40,
+                login,
+                "OWNER",
+                "User",
+                waiverCommand(index + 40),
+              ),
+            ),
           ],
           {},
           url.href,
@@ -557,14 +584,18 @@ describe("GitHubCollector", () => {
       pullRequestNumber,
     });
 
-    expect(lookedUp).toEqual(logins.slice(0, 20));
+    expect(lookedUp).toEqual(["user-20", ...logins.slice(0, 19)]);
     expect(
       result.conversationComments.find((comment) => comment.authorLogin === "user-0")
         ?.authorPermission,
     ).toBe("write");
+    expect(result.conversationComments.find((comment) => comment.id === 30)?.authorPermission).toBe(
+      "write",
+    );
     expect(
-      result.conversationComments.find((comment) => comment.authorLogin === "user-20")
-        ?.authorPermission,
+      result.conversationComments.find(
+        (comment) => comment.authorLogin === "user-19" && comment.id >= 40,
+      )?.authorPermission,
     ).toBeUndefined();
     expect(
       result.conversationComments.find((comment) => comment.authorLogin === "helper[bot]")
