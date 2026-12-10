@@ -2,8 +2,8 @@ name: reusable-merge-verdict
 
 # Reusable caller workflows declare only `on: workflow_call`. GitHub does not
 # forward the caller event payload, so callers own event, review, and check_run
-# filters and pass pull_request_number explicitly. This workflow rejects self-bot
-# actors via github.actor and fork heads via the pulls API. Callers grant at least:
+# filters and pass pull_request_number explicitly. This workflow rejects fork
+# heads via the pulls API. Callers grant at least:
 #   contents: read, pull-requests: read, checks: write, statuses: read,
 #   issues: read, actions: read
 # because GitHub Actions reusable workflows cannot exceed caller permission ceilings.
@@ -59,14 +59,6 @@ jobs:
       error: ${{ steps.head.outputs.error }}
       artifact_name: ${{ steps.bundle-digest.outputs.artifact_name }}
       bundle_sha256: ${{ steps.bundle-digest.outputs.sha256 }}
-    # github.actor is the caller trigger actor. Event payload fields are absent on workflow_call.
-    if: |
-      github.actor != 'merge-verdict[bot]' &&
-      github.actor != 'merge-verdict' &&
-      github.actor != 'github-actions[bot]' &&
-      github.actor != 'github-actions' &&
-      github.actor != 'dependabot[bot]' &&
-      github.actor != 'dependabot'
     steps:
       - id: head
         name: Resolve the publication head
@@ -256,21 +248,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
           CHECK_ID: ${{ steps.mark-in-progress.outputs.check_id }}
-          VERDICT: ${{ steps.merge-verdict.outputs.verdict }}
         run: |
           set -euo pipefail
           if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$CHECK_ID" =~ ^[0-9]+$ ]]; then
             exit 0
           fi
-          if [[ -n "${VERDICT:-}" ]]; then
-            latest="$(gh api "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" --jq '.status')"
-            if [[ "$latest" == "completed" ]]; then
-              exit 0
-            fi
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" --jq '.status')"
+          if [[ "$latest" == "completed" ]]; then
+            exit 0
           fi
           gh api --method PATCH "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" \
             -f status=completed \
-            -f conclusion=failure >/dev/null
+            -f conclusion=failure \
+            -f 'output[title]=Merge Verdict: ERROR' \
+            -f 'output[summary]=Evaluation failed before publishing a terminal verdict. Re-run or dispatch merge-verdict to retry.' >/dev/null
 
   # Later resolve-head steps can fail after a trusted SHA was written.
   # Publish a completed failure for that SHA only. Never invent a SHA.
@@ -281,6 +272,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       checks: write
+    concurrency:
+      group: merge-verdict-publisher-${{ github.repository }}-${{ needs.resolve-head.outputs.sha }}
+      cancel-in-progress: false
     steps:
       - name: Publish merge-verdict failure for a resolved head
         env:
@@ -296,4 +290,6 @@ jobs:
             -f name=merge-verdict \
             -f head_sha="$HEAD_SHA" \
             -f status=completed \
-            -f conclusion=failure >/dev/null
+            -f conclusion=failure \
+            -f 'output[title]=Merge Verdict: ERROR' \
+            -f 'output[summary]=Pre-evaluation setup failed after resolving the PR head SHA. Re-run or dispatch merge-verdict to retry.' >/dev/null
