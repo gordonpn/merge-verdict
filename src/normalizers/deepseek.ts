@@ -44,22 +44,6 @@ const EXACT_VERDICTS: Readonly<Record<string, RawVerdict>> = {
   "APPROVE WITH MINOR FINDINGS": "APPROVE WITH MINOR FINDINGS",
   APPROVE: "APPROVE",
 };
-const RETRACTION_PATTERNS: readonly RegExp[] = [
-  /\bno confirmed (?:defect|bug|regression)\b(?!\s+(?:in|on|for)\s+the\s+(?!diff\b|pr\b|change\b|patch\b|code\b))/i,
-  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)(?:(?:actually|there is)\s+)?no defect(?:\s+(?:here|remains|confirmed|found))?(?=[.!?;]|$)/i,
-  /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression\s+(?:here|in this (?:diff|pr|change))(?=[.!?;]|$))|defect-worthy)\b/i,
-  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)|was\s+introduced(?:\s+(?:here|by this (?:change|diff|pr)))?))?(?=[.!?;]|$)/i,
-  /\b(?:retract|withdraw)(?:ing|ed|n|s)? (?:this|the|my)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
-  /\b(?:retract|withdraw)(?:ing|ed|s)? this(?:\s+(?:too|as\s+well))?(?=\s*(?:[.!?;:,\u2013\u2014]|-(?=\s)|$))/i,
-  /(?:^|[.!?;:\u2013\u2014]\s*|[-*•]\s+)(?:retracted|withdrawn)(?=\s*(?:[.!?;:,\u2013\u2014]|-(?=\s)|$))/i,
-  /\bdowngrad(?:e|ed|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
-  /\b(?:this is|place it as an?) advisory\b[^.\n]*\bnot (?:blocker|critical|high|medium)\b/i,
-  /\bconfirmed ok(?=[.!?;]|$)/i,
-  /\bno issue;\s*(?:documenting|no change)\b/i,
-  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:actually\s+)?no issue\s+(?:here|found)(?=[.!?;]|$)/i,
-  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:re-check:\s*)?no changes? required(?=[.!?;]|$)/i,
-  /\bdropping this(?:\s+from)?\s+findings?\b/i,
-];
 const DISQUALIFYING_PREFIX =
   /(?:\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|cannot|can't|won't|would|wouldn't|could|couldn't|might|may|will|shall|should|shouldn't|if|unless|once|until)\b|'(?:d|ll)\b)/i;
 const TRAILING_CONTRAST =
@@ -626,6 +610,24 @@ function stripInlineCodeSpans(line: string): string {
 function stripMarkdownFormatting(line: string): string {
   return line.replace(/\*\*|__|~~|\*/g, "").replace(/(^|[^\w])_+|_+([^\w]|$)/g, "$1$2");
 }
+
+// Consumed exclusively by matchesStandaloneRetraction, which applies DISQUALIFYING_PREFIX, TRAILING_CONTRAST, and assertsOngoingDefect.
+const RETRACTION_PATTERNS: readonly RegExp[] = [
+  /\bno confirmed (?:defect|bug|regression)\b(?!\s+(?:in|on|for)\s+the\s+(?!diff\b|pr\b|change\b|patch\b|code\b))/i,
+  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)(?:(?:actually|there is)\s+)?no defect(?:\s+(?:here|remains|confirmed|found))?(?=[.!?;]|$)/i,
+  /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression\s+(?:here|in this (?:diff|pr|change))(?=[.!?;]|$))|defect-worthy)\b/i,
+  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)|was\s+introduced(?:\s+(?:here|by this (?:change|diff|pr)))?))?(?=[.!?;]|$)/i,
+  /\b(?:retract|withdraw)(?:ing|ed|n|s)? (?:this|the|my)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
+  /\b(?:retract|withdraw)(?:ing|ed|s)? this(?:\s+(?:too|as\s+well))?(?=\s*(?:[.!?;:,\u2013\u2014]|-(?=\s)|$))/i,
+  /(?:^|[.!?;:\u2013\u2014]\s*|[-*•]\s+)(?:retracted|withdrawn)(?=\s*(?:[.!?;:,\u2013\u2014]|-(?=\s)|$))/i,
+  /\bdowngrad(?:e|ed|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
+  /\b(?:this is|place it as an?) advisory\b[^.\n]*\bnot (?:blocker|critical|high|medium)\b/i,
+  /\bconfirmed ok(?=[.!?;]|$)/i,
+  /\bno issue;\s*(?:documenting|no change)\b/i,
+  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:actually\s+)?no issue\s+(?:here|found)(?=[.!?;]|$)/i,
+  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:re-check:\s*)?no changes? required(?=[.!?;]|$)/i,
+  /\bdropping this(?:\s+from)?\s+findings?\b/i,
+];
 
 function matchesStandaloneRetraction(prose: string): boolean {
   if (prose.trimEnd().endsWith("?")) {

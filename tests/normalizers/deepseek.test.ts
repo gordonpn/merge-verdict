@@ -2993,6 +2993,7 @@ None.`,
       "bare Retracted after en dash lead-in",
       "The check passed \u2013 Retracted \u2013 this was expected.",
     ],
+    ["bare bold Retracted followed by newline", "**Retracted**\n\nNot an issue."],
   ])("marks bare retraction and this-too forms resolved (%s)", (_label, prose) => {
     const body = [
       "## Verdict: REQUEST CHANGES",
@@ -3050,6 +3051,14 @@ None.`,
     [
       "same-sentence Retract this too with ongoing defect",
       "**Retract this too** \u2014 empty input crashes.",
+    ],
+    [
+      "trailing contrast Retract this too but",
+      "**Retract this too** \u2014 but the null check is still missing.",
+    ],
+    [
+      "bullet list starting with attributive Retracted findings",
+      "- Retracted findings remain open in the fallback path.",
     ],
   ])(
     "keeps negated, attributive, conditional, and re-opened defects blocking (%s)",
