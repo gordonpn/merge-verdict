@@ -45,7 +45,7 @@ const EXACT_VERDICTS: Readonly<Record<string, RawVerdict>> = {
   APPROVE: "APPROVE",
 };
 const DISQUALIFYING_PREFIX =
-  /(?:\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|cannot|can't|won't|would|wouldn't|could|couldn't|might|may|will|shall|should|shouldn't|if|unless|once|until)\b|'(?:d|ll)\b)/i;
+  /(?:\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|cannot|can't|won't|would|wouldn't|could|couldn't|might|may|will|shall|should|shouldn't|if|unless|once|until|consider(?:ing)?|recommend(?:ing|s|ed)?|suggest(?:ing|s|ed)?|avoid(?:ing|s)?)\b|'(?:d|ll)\b)/i;
 const TRAILING_CONTRAST =
   /\b(?:but|however|yet|although|though|while|except|unless|if|once|until|provided|assuming|when|nevertheless|nonetheless|regardless|still|that said|even so)\b/i;
 const CONTRASTIVE_REBUTTAL =
@@ -54,6 +54,8 @@ const ONGOING_DEFECT_ASSERTION =
   /\b(?:still\s+(?:drops?|fails?|crashes?|throws?|skips?|misses?|missing|allows?|accepts?|bypasses?|leaks?|exposes?|breaks?|broken|omits?|ignores?|lacks?|returns?|produces?|triggers?|remains?|needs?|requires?|is|are|has|have)\b|remains?\s+(?:open|blocking|unresolved|unfixed|broken|missing|vulnerable|unsafe|unchecked)|(?:is|are)\s+(?:still\s+)?(?:missing|broken|vulnerable|unsafe|unchecked|unhandled|unvalidated|blocking|unresolved|incorrect|wrong)|(?:drops?|skips?|omits?|lacks?|bypasses?|leaks?|exposes?|breaks?|crashes?|throws?|fails?)\b|unhandled\s+(?:error|exception|rejection|case)|missing\s+(?:a\s+|the\s+)?(?:null|bounds?|auth(?:orization)?|permission|validation|guard|check)|must\s+(?:be\s+)?fix(?:ed)?|needs?\s+(?:a\s+)?fix)\b/gi;
 const DEFECT_NEGATION_PREFIX =
   /\b(?:not|never|no|without|don't|doesn't|didn't|cannot|can't|won't|prevents?|avoids?|guards?\s+against)\s+(?:\w+\s+)?$/i;
+const POST_VERB_NEGATABLE = /^(?:breaks?|drops?|skips?|omits?|bypasses?|leaks?|exposes?|fails?)$/i;
+const DEFECT_NEGATION_SUFFIX = /^\s+(?:nothing|none|no\s+[a-z][\w-]*\b)/i;
 
 type VerdictExtraction =
   | { readonly kind: "verdict"; readonly rawVerdict: RawVerdict }
@@ -663,7 +665,10 @@ function assertsOngoingDefect(sentence: string): boolean {
     const clausePrefix = prefix.slice(
       Math.max(prefix.lastIndexOf(";"), prefix.lastIndexOf(",")) + 1,
     );
-    if (!DEFECT_NEGATION_PREFIX.test(clausePrefix)) {
+    const suffix = sentence.slice(match.index + match[0].length);
+    const postVerbNegated =
+      POST_VERB_NEGATABLE.test(match[0]) && DEFECT_NEGATION_SUFFIX.test(suffix);
+    if (!DEFECT_NEGATION_PREFIX.test(clausePrefix) && !postVerbNegated) {
       return true;
     }
   }

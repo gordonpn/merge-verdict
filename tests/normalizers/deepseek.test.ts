@@ -2994,6 +2994,15 @@ None.`,
       "The check passed \u2013 Retracted \u2013 this was expected.",
     ],
     ["bare bold Retracted followed by newline", "**Retracted**\n\nNot an issue."],
+    [
+      "withdrawal followed by post-verb breaks nothing",
+      "I retract this finding: the change breaks nothing.",
+    ],
+    [
+      "withdrawal followed by post-verb drops no fields",
+      "I retract this finding: the writer drops no fields.",
+    ],
+    ["explicit first-person I retract this too", "I retract this too."],
   ])("marks bare retraction and this-too forms resolved (%s)", (_label, prose) => {
     const body = [
       "## Verdict: REQUEST CHANGES",
@@ -3059,6 +3068,16 @@ None.`,
     [
       "bullet list starting with attributive Retracted findings",
       "- Retracted findings remain open in the fallback path.",
+    ],
+    ["advisory Consider retracting this too", "Consider retracting this too."],
+    ["advisory Suggest withdrawing this", "I suggest withdrawing this."],
+    [
+      "still has no null check is not negated by post-verb rule",
+      "I retract this finding: the handler still has no null check.",
+    ],
+    [
+      "post-verb breaks nothing followed by real crash assertion",
+      "I retract this finding: the change breaks nothing; empty input crashes.",
     ],
   ])(
     "keeps negated, attributive, conditional, and re-opened defects blocking (%s)",
