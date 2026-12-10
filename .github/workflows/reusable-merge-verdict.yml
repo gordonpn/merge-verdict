@@ -91,6 +91,8 @@ jobs:
           if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
             fail_resolution "reusable-merge-verdict requires a canonical pull_request_number."
           fi
+          sha=""
+          head_repo=""
           for delay in 1 2 0; do
             if meta="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.head.sha, .head.repo.full_name] | @tsv' 2>&1)"; then
               sha="${meta%%$'\t'*}"
@@ -269,13 +271,19 @@ jobs:
           if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$CHECK_ID" =~ ^[0-9]+$ ]]; then
             exit 0
           fi
-          latest="$(gh api "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" --jq '.status')"
-          if [[ "$latest" == "completed" ]]; then
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" --jq '[.status, (.output.title // "")] | join("\t")')"
+          status="${latest%%$'\t'*}"
+          check_title="${latest#*$'\t'}"
+          if [[ "$status" == "completed" ]]; then
             exit 0
           fi
-          # PASS, PENDING, and FAIL already published this check. STALE may not have.
-          if [[ "$VERDICT" == "PASS" || "$VERDICT" == "PENDING" || "$VERDICT" == "FAIL" ]]; then
-            exit 0
+          # A titled check was published by the action, including PENDING.
+          case "$check_title" in
+            "Merge Verdict:"*) exit 0 ;;
+          esac
+          if [[ "$status" != "in_progress" ]]; then
+            echo "::error::Unexpected merge-verdict check status '$status'."
+            exit 1
           fi
           conclusion=failure
           title="Merge Verdict: ERROR"
@@ -284,10 +292,6 @@ jobs:
             conclusion=action_required
             title="Merge Verdict: STALE"
             summary="The evaluation was stale before it could finish this check. Re-run or dispatch merge-verdict to retry."
-          fi
-          if [[ "$latest" != "in_progress" ]]; then
-            echo "::error::Unexpected merge-verdict check status '$latest'."
-            exit 1
           fi
           gh api --method PATCH "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" \
             -f status=completed \

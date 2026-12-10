@@ -239,7 +239,7 @@ describe("reusable merge-verdict workflow", () => {
       ["$", "{{ steps.merge-verdict.outputs.verdict }}"].join(""),
     );
     const finalizeRun = evaluateSteps[finalizeIndex]?.run ?? "";
-    const statusAt = finalizeRun.indexOf('"$latest" == "completed"');
+    const statusAt = finalizeRun.indexOf('"$status" == "completed"');
     const staleAt = finalizeRun.indexOf('"$VERDICT" == "STALE"');
     expect(statusAt).toBeGreaterThan(-1);
     expect(staleAt).toBeGreaterThan(statusAt);
@@ -282,6 +282,7 @@ describe("reusable merge-verdict workflow", () => {
       (step) => step.id === "head",
     )?.run;
     expect(resolveScript).toContain("head.repo.full_name");
+    expect(resolveScript).toContain('sha=""');
     if (resolveScript === undefined) {
       return;
     }
@@ -379,12 +380,11 @@ describe("reusable merge-verdict workflow", () => {
 
       const alreadyCompleted = run("completed");
       expect(alreadyCompleted.result.status).toBe(0);
-      expect(alreadyCompleted.ghLog).toContain("check-runs/12345 --jq .status");
+      expect(alreadyCompleted.ghLog).toContain("check-runs/12345");
       expect(alreadyCompleted.ghLog).not.toContain("--method PATCH");
 
       const stillInProgress = run("in_progress");
       expect(stillInProgress.result.status).toBe(0);
-      expect(stillInProgress.ghLog).toContain("check-runs/12345 --jq .status");
       expect(stillInProgress.ghLog).toContain("--method PATCH");
       expect(stillInProgress.ghLog).toContain("status=completed");
       expect(stillInProgress.ghLog).toContain("conclusion=failure");
@@ -396,13 +396,18 @@ describe("reusable merge-verdict workflow", () => {
       expect(staleOpen.ghLog).toContain("output[title]=Merge Verdict: STALE");
       expect(staleOpen.ghLog).not.toContain("conclusion=failure");
 
-      const staleDone = run("completed", "STALE");
+      const staleDone = run("completed\tMerge Verdict: STALE", "STALE");
       expect(staleDone.result.status).toBe(0);
       expect(staleDone.ghLog).not.toContain("--method PATCH");
 
-      const pendingOpen = run("in_progress", "PENDING");
+      const pendingOpen = run("in_progress\tMerge Verdict: PENDING", "PENDING");
       expect(pendingOpen.result.status).toBe(0);
       expect(pendingOpen.ghLog).not.toContain("--method PATCH");
+
+      const failBeforePatch = run("in_progress", "FAIL");
+      expect(failBeforePatch.result.status).toBe(0);
+      expect(failBeforePatch.ghLog).toContain("conclusion=failure");
+      expect(failBeforePatch.ghLog).toContain("--method PATCH");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
