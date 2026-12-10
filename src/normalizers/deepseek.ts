@@ -44,23 +44,8 @@ const EXACT_VERDICTS: Readonly<Record<string, RawVerdict>> = {
   "APPROVE WITH MINOR FINDINGS": "APPROVE WITH MINOR FINDINGS",
   APPROVE: "APPROVE",
 };
-const RETRACTION_PATTERNS: readonly RegExp[] = [
-  /\bno confirmed (?:defect|bug|regression)\b(?!\s+(?:in|on|for)\s+the\s+(?!diff\b|pr\b|change\b|patch\b|code\b))/i,
-  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)(?:(?:actually|there is)\s+)?no defect(?:\s+(?:here|remains|confirmed|found))?(?=[.!?;]|$)/i,
-  /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression\s+(?:here|in this (?:diff|pr|change))(?=[.!?;]|$))|defect-worthy)\b/i,
-  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)|was\s+introduced(?:\s+(?:here|by this (?:change|diff|pr)))?))?(?=[.!?;]|$)/i,
-  /\b(?:retract|withdraw)(?:ing|ed|n|s)? (?:this|the|my)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
-  /\b(?:retract|withdraw)(?:ing|ed|s)? this(?=[.!?;]|$)/i,
-  /\bdowngrad(?:e|ed|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
-  /\b(?:this is|place it as an?) advisory\b[^.\n]*\bnot (?:blocker|critical|high|medium)\b/i,
-  /\bconfirmed ok(?=[.!?;]|$)/i,
-  /\bno issue;\s*(?:documenting|no change)\b/i,
-  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:actually\s+)?no issue\s+(?:here|found)(?=[.!?;]|$)/i,
-  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:re-check:\s*)?no changes? required(?=[.!?;]|$)/i,
-  /\bdropping this(?:\s+from)?\s+findings?\b/i,
-];
 const DISQUALIFYING_PREFIX =
-  /(?:\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|cannot|can't|won't|would|wouldn't|could|couldn't|might|may|will|shall|should|shouldn't|if|unless|once|until)\b|'(?:d|ll)\b)/i;
+  /(?:\b(?:do not|don't|does not|doesn't|did not|didn't|not|never|cannot|can't|won't|would|wouldn't|could|couldn't|might|may|will|shall|should|shouldn't|if|unless|once|until|consider(?:ing)?|recommend(?:ing|s|ed)?|suggest(?:ing|s|ed)?|avoid(?:ing|s)?)\b|'(?:d|ll)\b)/i;
 const TRAILING_CONTRAST =
   /\b(?:but|however|yet|although|though|while|except|unless|if|once|until|provided|assuming|when|nevertheless|nonetheless|regardless|still|that said|even so)\b/i;
 const CONTRASTIVE_REBUTTAL =
@@ -69,6 +54,8 @@ const ONGOING_DEFECT_ASSERTION =
   /\b(?:still\s+(?:drops?|fails?|crashes?|throws?|skips?|misses?|missing|allows?|accepts?|bypasses?|leaks?|exposes?|breaks?|broken|omits?|ignores?|lacks?|returns?|produces?|triggers?|remains?|needs?|requires?|is|are|has|have)\b|remains?\s+(?:open|blocking|unresolved|unfixed|broken|missing|vulnerable|unsafe|unchecked)|(?:is|are)\s+(?:still\s+)?(?:missing|broken|vulnerable|unsafe|unchecked|unhandled|unvalidated|blocking|unresolved|incorrect|wrong)|(?:drops?|skips?|omits?|lacks?|bypasses?|leaks?|exposes?|breaks?|crashes?|throws?|fails?)\b|unhandled\s+(?:error|exception|rejection|case)|missing\s+(?:a\s+|the\s+)?(?:null|bounds?|auth(?:orization)?|permission|validation|guard|check)|must\s+(?:be\s+)?fix(?:ed)?|needs?\s+(?:a\s+)?fix)\b/gi;
 const DEFECT_NEGATION_PREFIX =
   /\b(?:not|never|no|without|don't|doesn't|didn't|cannot|can't|won't|prevents?|avoids?|guards?\s+against)\s+(?:\w+\s+)?$/i;
+const POST_VERB_NEGATABLE = /^(?:breaks?|drops?|skips?|omits?|bypasses?|leaks?|exposes?|fails?)$/i;
+const DEFECT_NEGATION_SUFFIX = /^\s+(?:nothing|none|no\s+[a-z][\w-]*\b)/i;
 
 type VerdictExtraction =
   | { readonly kind: "verdict"; readonly rawVerdict: RawVerdict }
@@ -626,6 +613,24 @@ function stripMarkdownFormatting(line: string): string {
   return line.replace(/\*\*|__|~~|\*/g, "").replace(/(^|[^\w])_+|_+([^\w]|$)/g, "$1$2");
 }
 
+// Consumed exclusively by matchesStandaloneRetraction, which applies DISQUALIFYING_PREFIX, TRAILING_CONTRAST, and assertsOngoingDefect.
+const RETRACTION_PATTERNS: readonly RegExp[] = [
+  /\bno confirmed (?:defect|bug|regression)\b(?!\s+(?:in|on|for)\s+the\s+(?!diff\b|pr\b|change\b|patch\b|code\b))/i,
+  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)(?:(?:actually|there is)\s+)?no defect(?:\s+(?:here|remains|confirmed|found))?(?=[.!?;]|$)/i,
+  /\bnot (?:a (?:confirmed )?(?:defect|bug(?!\s+fix\b)|regression\s+(?:here|in this (?:diff|pr|change))(?=[.!?;]|$))|defect-worthy)\b/i,
+  /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)|was\s+introduced(?:\s+(?:here|by this (?:change|diff|pr)))?))?(?=[.!?;]|$)/i,
+  /\b(?:retract|withdraw)(?:ing|ed|n|s)? (?:this|the|my)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
+  /\b(?:retract|withdraw)(?:ing|ed|s)? this(?:\s+(?:too|as\s+well))?(?=\s*(?:[.!?;:,\u2013\u2014]|-(?=\s)|$))/i,
+  /(?:^|[.!?;:\u2013\u2014]\s*|[-*•]\s+)(?:retracted|withdrawn)(?=\s*(?:[.!?;:,\u2013\u2014]|-(?=\s)|$))/i,
+  /\bdowngrad(?:e|ed|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
+  /\b(?:this is|place it as an?) advisory\b[^.\n]*\bnot (?:blocker|critical|high|medium)\b/i,
+  /\bconfirmed ok(?=[.!?;]|$)/i,
+  /\bno issue;\s*(?:documenting|no change)\b/i,
+  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:actually\s+)?no issue\s+(?:here|found)(?=[.!?;]|$)/i,
+  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:re-check:\s*)?no changes? required(?=[.!?;]|$)/i,
+  /\bdropping this(?:\s+from)?\s+findings?\b/i,
+];
+
 function matchesStandaloneRetraction(prose: string): boolean {
   if (prose.trimEnd().endsWith("?")) {
     return false;
@@ -639,7 +644,11 @@ function matchesStandaloneRetraction(prose: string): boolean {
       const prefix = prose.slice(0, match.index);
       const clausePrefix = prefix.slice(prefix.lastIndexOf(";") + 1);
       const trailing = prose.slice(match.index + match[0].length);
-      if (!DISQUALIFYING_PREFIX.test(clausePrefix) && !TRAILING_CONTRAST.test(trailing)) {
+      if (
+        !DISQUALIFYING_PREFIX.test(clausePrefix) &&
+        !TRAILING_CONTRAST.test(trailing) &&
+        !assertsOngoingDefect(trailing)
+      ) {
         return true;
       }
     }
@@ -656,7 +665,10 @@ function assertsOngoingDefect(sentence: string): boolean {
     const clausePrefix = prefix.slice(
       Math.max(prefix.lastIndexOf(";"), prefix.lastIndexOf(",")) + 1,
     );
-    if (!DEFECT_NEGATION_PREFIX.test(clausePrefix)) {
+    const suffix = sentence.slice(match.index + match[0].length);
+    const postVerbNegated =
+      POST_VERB_NEGATABLE.test(match[0]) && DEFECT_NEGATION_SUFFIX.test(suffix);
+    if (!DEFECT_NEGATION_PREFIX.test(clausePrefix) && !postVerbNegated) {
       return true;
     }
   }
