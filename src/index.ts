@@ -25,6 +25,7 @@ export type {
   GitHubCommitStatusState,
   GitHubConversationComment,
   GitHubPullRequestData,
+  GitHubRepositoryPermission,
   GitHubReviewState,
   GitHubReviewSubmission,
   GitHubReviewThread,

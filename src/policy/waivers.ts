@@ -323,13 +323,25 @@ function normalizeAssociation(value: string | null | undefined): WaiverAuthorAss
   return null;
 }
 
+const WAIVER_REPOSITORY_PERMISSIONS = new Set(["admin", "maintain", "write"]);
+
+function hasWaiverRepositoryPermission(value: string | null | undefined): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  return WAIVER_REPOSITORY_PERMISSIONS.has(value.trim().toLowerCase());
+}
+
 /**
- * Verifies that a conversation comment author is an authenticated human repository maintainer.
+ * Verifies that a conversation comment author is a human maintainer who can waive.
+ * OWNER, MEMBER, or COLLABORATOR affiliation is not sufficient. The effective
+ * repository permission must be write, maintain, or admin. A missing permission denies.
  */
 export function isAuthorizedWaiverActor(comment: {
   readonly authorLogin: string | null;
   readonly authorType?: string | null;
   readonly authorAssociation?: string | null;
+  readonly authorPermission?: string | null;
 }): boolean {
   const login = typeof comment.authorLogin === "string" ? comment.authorLogin.trim() : "";
   if (login.length === 0 || login.toLowerCase().endsWith("[bot]")) {
@@ -339,7 +351,10 @@ export function isAuthorizedWaiverActor(comment: {
   if (authorType.toLowerCase() !== "user") {
     return false;
   }
-  return normalizeAssociation(comment.authorAssociation) !== null;
+  return (
+    normalizeAssociation(comment.authorAssociation) !== null &&
+    hasWaiverRepositoryPermission(comment.authorPermission)
+  );
 }
 
 function parseTimestampMs(timestamp: string): number {
@@ -363,7 +378,130 @@ function isNewerCandidate(
 }
 
 /**
+ * Reports whether a comment body contains a waiver command the policy parser accepts.
+ * Fences, blockquotes, indented code, and HTML comments do not count. Command words are case-insensitive.
+ */
+export function commentContainsWaiverCommand(body: string): boolean {
+  let found = false;
+  scanWaiverCommands(body, () => {
+    found = true;
+    return true;
+  });
+  return found;
+}
+
+function scanWaiverCommands(
+  body: string,
+  onCommand: (
+    command: NonNullable<ReturnType<typeof parseWaiverCommand>>,
+    lineIndex: number,
+  ) => boolean,
+): void {
+  let activeFenceChar = "";
+  let activeFenceLength = 0;
+  let activeFenceIndent = 0;
+  // shortcut: list markers themselves still require spaces, upgrade if a tab-indented marker hides a live waiver inside a rendered fence
+  let listColumns: number[] = [];
+  let inBlockquote = false;
+  let inHtmlComment = false;
+  const lines = body.split(/\r\n|\r|\n/);
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    let rawLine = lines[lineIndex] ?? "";
+    if (activeFenceLength > 0) {
+      const fenceTrimmed = rawLine.trim();
+      const fenceLeadingSpaces = /^ */.exec(rawLine)?.[0].length ?? 0;
+      const isClosingFence =
+        !/^[ \t]*\t/.test(rawLine) &&
+        fenceLeadingSpaces <= activeFenceIndent + 3 &&
+        fenceTrimmed.length >= activeFenceLength &&
+        [...fenceTrimmed].every((character) => character === activeFenceChar);
+      if (isClosingFence) {
+        activeFenceChar = "";
+        activeFenceLength = 0;
+        activeFenceIndent = 0;
+      }
+      continue;
+    }
+    if (inHtmlComment) {
+      const openedOnQuote = rawLine.trim().startsWith(">");
+      const closeAt = rawLine.indexOf("-->");
+      if (closeAt === -1) continue;
+      const consumedRemainder = consumeHtmlComments(rawLine.slice(closeAt + 3));
+      inHtmlComment = consumedRemainder.open;
+      if (openedOnQuote) {
+        inBlockquote = true;
+        listColumns = [];
+        continue;
+      }
+      rawLine = consumedRemainder.visible;
+    }
+    const trimmed = rawLine.trim();
+    const isTabIndented = /^ {0,3}\t/.test(rawLine);
+
+    if (trimmed.length === 0) {
+      inBlockquote = false;
+      continue;
+    }
+
+    if (trimmed.startsWith(">")) {
+      inBlockquote = true;
+      listColumns = [];
+      const consumedQuote = consumeHtmlComments(trimmed);
+      inHtmlComment = inHtmlComment || consumedQuote.open;
+      continue;
+    }
+
+    const contentColumn = listContentColumnOf(rawLine);
+    const leadingColumns = splitLeadingColumns(rawLine).columns;
+    if (contentColumn !== null) {
+      while (
+        listColumns.length > 0 &&
+        leadingColumns < (listColumns[listColumns.length - 1] ?? 0)
+      ) {
+        listColumns.pop();
+      }
+      listColumns.push(contentColumn);
+    } else {
+      while (
+        listColumns.length > 0 &&
+        leadingColumns < (listColumns[listColumns.length - 1] ?? 0)
+      ) {
+        listColumns.pop();
+      }
+    }
+
+    const openingFence = detectOpeningFence(rawLine, listColumns[listColumns.length - 1] ?? 0);
+    if (openingFence !== null) {
+      inBlockquote = false;
+      activeFenceChar = openingFence.char;
+      activeFenceLength = openingFence.length;
+      activeFenceIndent = openingFence.indent;
+      continue;
+    }
+
+    // CommonMark treats >=4 leading spaces or leading tabs (outside 0-3 spaces) as indented code blocks, not fences or commands.
+    const isIndentedCodeLine = rawLine.startsWith("    ") || isTabIndented;
+    if (isIndentedCodeLine) {
+      continue;
+    }
+
+    if (inBlockquote) {
+      continue;
+    }
+
+    const consumed = consumeHtmlComments(trimmed);
+    inHtmlComment = inHtmlComment || consumed.open;
+    const parsedCommand = parseWaiverCommand(consumed.visible.trim());
+    if (parsedCommand !== null && onCommand(parsedCommand, lineIndex)) {
+      return;
+    }
+  }
+}
+
+/**
  * Extracts authorized maintainer waivers matching the current PR head SHA from conversation comments.
+ * Affiliation alone is not enough: the author also needs write, maintain, or admin permission.
  * Commands inside Markdown code blocks, blockquotes, or HTML comment blocks are ignored.
  * Comment markers are scanned in order. An unclosed marker hides the rest of the comment.
  * A command after the closing marker still applies.
@@ -393,104 +531,9 @@ export function parseMaintainerWaivers(
       continue;
     }
 
-    let activeFenceChar = "";
-    let activeFenceLength = 0;
-    let activeFenceIndent = 0;
-    // shortcut: list markers themselves still require spaces, upgrade if a tab-indented marker hides a live waiver inside a rendered fence
-    let listColumns: number[] = [];
-    let inBlockquote = false;
-    let inHtmlComment = false;
-    const lines = comment.body.split(/\r\n|\r|\n/);
-
-    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-      let rawLine = lines[lineIndex] ?? "";
-      if (activeFenceLength > 0) {
-        const fenceTrimmed = rawLine.trim();
-        const fenceLeadingSpaces = /^ */.exec(rawLine)?.[0].length ?? 0;
-        const isClosingFence =
-          !/^[ \t]*\t/.test(rawLine) &&
-          fenceLeadingSpaces <= activeFenceIndent + 3 &&
-          fenceTrimmed.length >= activeFenceLength &&
-          [...fenceTrimmed].every((character) => character === activeFenceChar);
-        if (isClosingFence) {
-          activeFenceChar = "";
-          activeFenceLength = 0;
-          activeFenceIndent = 0;
-        }
-        continue;
-      }
-      if (inHtmlComment) {
-        const openedOnQuote = rawLine.trim().startsWith(">");
-        const closeAt = rawLine.indexOf("-->");
-        if (closeAt === -1) continue;
-        const consumedRemainder = consumeHtmlComments(rawLine.slice(closeAt + 3));
-        inHtmlComment = consumedRemainder.open;
-        if (openedOnQuote) {
-          inBlockquote = true;
-          listColumns = [];
-          continue;
-        }
-        rawLine = consumedRemainder.visible;
-      }
-      const trimmed = rawLine.trim();
-      const isTabIndented = /^ {0,3}\t/.test(rawLine);
-
-      if (trimmed.length === 0) {
-        inBlockquote = false;
-        continue;
-      }
-
-      if (trimmed.startsWith(">")) {
-        inBlockquote = true;
-        listColumns = [];
-        const consumedQuote = consumeHtmlComments(trimmed);
-        inHtmlComment = inHtmlComment || consumedQuote.open;
-        continue;
-      }
-
-      const contentColumn = listContentColumnOf(rawLine);
-      const leadingColumns = splitLeadingColumns(rawLine).columns;
-      if (contentColumn !== null) {
-        while (
-          listColumns.length > 0 &&
-          leadingColumns < (listColumns[listColumns.length - 1] ?? 0)
-        ) {
-          listColumns.pop();
-        }
-        listColumns.push(contentColumn);
-      } else {
-        while (
-          listColumns.length > 0 &&
-          leadingColumns < (listColumns[listColumns.length - 1] ?? 0)
-        ) {
-          listColumns.pop();
-        }
-      }
-
-      const openingFence = detectOpeningFence(rawLine, listColumns[listColumns.length - 1] ?? 0);
-      if (openingFence !== null) {
-        inBlockquote = false;
-        activeFenceChar = openingFence.char;
-        activeFenceLength = openingFence.length;
-        activeFenceIndent = openingFence.indent;
-        continue;
-      }
-
-      // CommonMark treats >=4 leading spaces or leading tabs (outside 0-3 spaces) as indented code blocks, not fences or commands.
-      const isIndentedCodeLine = rawLine.startsWith("    ") || isTabIndented;
-      if (isIndentedCodeLine) {
-        continue;
-      }
-
-      if (inBlockquote) {
-        continue;
-      }
-
-      const consumed = consumeHtmlComments(trimmed);
-      inHtmlComment = inHtmlComment || consumed.open;
-      const parsedCommand = parseWaiverCommand(consumed.visible.trim());
-      if (parsedCommand === null || parsedCommand.headSha !== targetHeadSha) {
-        continue;
+    scanWaiverCommands(comment.body, (parsedCommand, lineIndex) => {
+      if (parsedCommand.headSha !== targetHeadSha) {
+        return false;
       }
 
       const { targetType, targetId, headSha: waivedSha, reason } = parsedCommand;
@@ -506,7 +549,7 @@ export function parseMaintainerWaivers(
         createdAt: comment.createdAt,
       });
       if (!parsed.success) {
-        continue;
+        return false;
       }
 
       const key = `${targetType}:${targetId}`;
@@ -515,7 +558,8 @@ export function parseMaintainerWaivers(
       if (!existing || isNewerCandidate(candidate, existing)) {
         latestByTarget.set(key, candidate);
       }
-    }
+      return false;
+    });
   }
 
   return [...latestByTarget.values()]

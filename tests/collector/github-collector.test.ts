@@ -63,6 +63,34 @@ function createIssueComment(id: number, body: string): object {
   };
 }
 
+function collaboratorPermissionLogin(url: URL): string | null {
+  const match = /\/collaborators\/([^/]+)\/permission$/.exec(decodeURIComponent(url.pathname));
+  return match?.[1] ?? null;
+}
+
+const WAIVER_SHA = "a".repeat(40);
+
+function waiverCommand(id: number): string {
+  return `/merge-verdict waive finding example-${id} sha ${WAIVER_SHA} --reason because ${id}`;
+}
+
+function createPermissionComment(
+  id: number,
+  login: string,
+  association: string,
+  type: string | null = "User",
+  body = `comment ${id}`,
+): object {
+  return {
+    id,
+    body,
+    user: type === null ? { login } : { login, type },
+    author_association: association,
+    created_at: "2026-10-01T12:00:00Z",
+    updated_at: "2026-10-01T12:00:00Z",
+  };
+}
+
 function createReview(id: number, state: string): object {
   return {
     id,
@@ -335,6 +363,12 @@ describe("GitHubCollector", () => {
       authorAssociation: "COLLABORATOR",
       bodyDigest: createHash("sha256").update("summary body").digest("hex"),
     });
+    expect(result.conversationComments[0]?.authorPermission).toBeUndefined();
+    expect(
+      requests.filter((url) =>
+        decodeURIComponent(url.pathname).endsWith("/collaborators/review-bot/permission"),
+      ),
+    ).toHaveLength(0);
     expect(result.reviews.map((review) => review.state)).toEqual(["APPROVED", "CHANGES_REQUESTED"]);
     expect(result.checkRuns.map((run) => run.name)).toEqual(["tests", "lint"]);
     expect(result.checkRuns[0]?.output).toEqual({
@@ -375,6 +409,251 @@ describe("GitHubCollector", () => {
         .filter((url) => url.pathname.endsWith("/statuses"))
         .every((url) => url.pathname.includes("/head-sha/")),
     ).toBe(true);
+  });
+
+  it("resolves collaborator permission per author and fails closed without dropping the snapshot", async () => {
+    const standard = createStandardFetch();
+    const attempts = new Map<string, number>();
+    const cases: readonly {
+      readonly id: number;
+      readonly login: string;
+      readonly association: string;
+      readonly type: string | null;
+      readonly permission?: "admin" | "maintain" | "write" | "triage" | "read" | "none";
+    }[] = [
+      { id: 1, login: "Writer", association: "OWNER", type: "User", permission: "write" },
+      { id: 2, login: "writer", association: "MEMBER", type: "User", permission: "write" },
+      { id: 3, login: "maintainer", association: "MEMBER", type: "User", permission: "maintain" },
+      {
+        id: 4,
+        login: "admin-user",
+        association: "COLLABORATOR",
+        type: "User",
+        permission: "admin",
+      },
+      { id: 5, login: "reader", association: "OWNER", type: "User", permission: "read" },
+      {
+        id: 6,
+        login: "triage-user",
+        association: "COLLABORATOR",
+        type: "User",
+        permission: "triage",
+      },
+      { id: 7, login: "missing-user", association: "OWNER", type: "User", permission: "none" },
+      { id: 8, login: "broken", association: "OWNER", type: "User" },
+      { id: 9, login: "role-only", association: "OWNER", type: "User" },
+      { id: 10, login: "blank", association: "OWNER", type: "User" },
+      { id: 11, login: "unknown-perm", association: "OWNER", type: "User" },
+      { id: 12, login: "down", association: "MEMBER", type: "User" },
+      { id: 13, login: "down", association: "MEMBER", type: "User" },
+      { id: 14, login: "flaky", association: "OWNER", type: "User", permission: "admin" },
+      { id: 15, login: "throws", association: "OWNER", type: "User" },
+      { id: 16, login: "lower-user", association: "owner", type: "user", permission: "write" },
+      { id: 17, login: "helper[bot]", association: "OWNER", type: "User" },
+      { id: 18, login: "contributor", association: "CONTRIBUTOR", type: "User" },
+      { id: 19, login: "no-type", association: "OWNER", type: null },
+      { id: 20, login: "stranger", association: "NONE", type: "User" },
+    ];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const username = collaboratorPermissionLogin(url);
+      if (username !== null) {
+        const count = (attempts.get(username) ?? 0) + 1;
+        attempts.set(username, count);
+        if (username === "missing-user") {
+          return jsonResponse({ message: "Not Found" }, { status: 404 }, url.href);
+        }
+        if (username === "down") {
+          return jsonResponse({ message: "unavailable" }, { status: 500 }, url.href);
+        }
+        if (username === "flaky") {
+          return count === 1
+            ? jsonResponse({ message: "unavailable" }, { status: 503 }, url.href)
+            : jsonResponse({ permission: "admin" }, {}, url.href);
+        }
+        if (username === "broken") {
+          return jsonResponse({ permission: { level: "admin" }, role_name: "admin" }, {}, url.href);
+        }
+        if (username === "role-only") {
+          return jsonResponse({ role_name: "admin" }, {}, url.href);
+        }
+        if (username === "blank") {
+          return jsonResponse({ permission: "   " }, {}, url.href);
+        }
+        if (username === "unknown-perm") {
+          return jsonResponse({ permission: "superadmin" }, {}, url.href);
+        }
+        if (username === "throws") {
+          throw new Error("socket hang up");
+        }
+        const permission =
+          username === "maintainer"
+            ? "maintain"
+            : username === "admin-user"
+              ? "admin"
+              : username === "reader"
+                ? "read"
+                : username === "triage-user"
+                  ? "triage"
+                  : "write";
+        return jsonResponse({ permission }, {}, url.href);
+      }
+      if (url.pathname.endsWith(`/issues/${pullRequestNumber}/comments`)) {
+        return jsonResponse(
+          cases.map((entry) =>
+            createPermissionComment(
+              entry.id,
+              entry.login,
+              entry.association,
+              entry.type,
+              waiverCommand(entry.id),
+            ),
+          ),
+          {},
+          url.href,
+        );
+      }
+      return standard.fetcher(input, init);
+    };
+
+    const result = await createCollector(fetcher).collectPullRequest({
+      ...repository,
+      pullRequestNumber,
+    });
+
+    expect(
+      result.conversationComments.map((comment) => ({
+        id: comment.id,
+        authorPermission: comment.authorPermission,
+      })),
+    ).toEqual(cases.map(({ id, permission }) => ({ id, authorPermission: permission })));
+    expect(attempts.get("Writer")).toBe(1);
+    expect(attempts.has("writer")).toBe(false);
+    expect(attempts.get("missing-user")).toBe(1);
+    expect(attempts.get("down")).toBe(4);
+    expect(attempts.get("flaky")).toBe(2);
+    expect(attempts.get("throws")).toBe(4);
+    expect(attempts.has("helper[bot]")).toBe(false);
+    expect(attempts.has("contributor")).toBe(false);
+    expect(attempts.has("no-type")).toBe(false);
+    expect(attempts.has("stranger")).toBe(false);
+    expect(result.repository).toBe("octocat/hello-world");
+    expect(result.headSha).toBe("head-sha");
+    expect(result.reviews.map((review) => review.state)).toEqual(["APPROVED", "CHANGES_REQUESTED"]);
+    expect(result.checkRuns.map((run) => run.name)).toEqual(["tests", "lint"]);
+  });
+
+  it("caps collaborator permission lookups and leaves later authors unknown", async () => {
+    const standard = createStandardFetch();
+    const lookedUp: string[] = [];
+    const logins = Array.from({ length: 21 }, (_, index) => `user-${index}`);
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const username = collaboratorPermissionLogin(url);
+      if (username !== null) {
+        lookedUp.push(username);
+        return jsonResponse({ permission: "write" }, {}, url.href);
+      }
+      if (url.pathname.endsWith(`/issues/${pullRequestNumber}/comments`)) {
+        return jsonResponse(
+          [
+            createPermissionComment(1, "helper[bot]", "OWNER", "User", waiverCommand(1)),
+            ...logins
+              .slice(0, 20)
+              .map((login, index) => createPermissionComment(index + 2, login, "OWNER")),
+            createPermissionComment(30, "user-20", "OWNER", "User", waiverCommand(30)),
+            ...logins.map((login, index) =>
+              createPermissionComment(
+                index + 40,
+                login,
+                "OWNER",
+                "User",
+                waiverCommand(index + 40),
+              ),
+            ),
+          ],
+          {},
+          url.href,
+        );
+      }
+      return standard.fetcher(input, init);
+    };
+
+    const result = await createCollector(fetcher).collectPullRequest({
+      ...repository,
+      pullRequestNumber,
+    });
+
+    expect(lookedUp).toEqual(["user-20", ...logins.slice(0, 19)]);
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "user-0")
+        ?.authorPermission,
+    ).toBe("write");
+    expect(result.conversationComments.find((comment) => comment.id === 30)?.authorPermission).toBe(
+      "write",
+    );
+    expect(
+      result.conversationComments.find(
+        (comment) => comment.authorLogin === "user-19" && comment.id >= 40,
+      )?.authorPermission,
+    ).toBeUndefined();
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "helper[bot]")
+        ?.authorPermission,
+    ).toBeUndefined();
+  });
+
+  it("looks up parser-accepted waiver commands and ignores fenced examples", async () => {
+    const standard = createStandardFetch();
+    const lookedUp: string[] = [];
+    const variant = `/Merge-Verdict WAIVE finding example-1 SHA ${WAIVER_SHA} --REASON because case`;
+    const fenced = `\`\`\`\n${waiverCommand(2)}\n\`\`\``;
+    const quoted = `> ${waiverCommand(3)}`;
+    const html = `/merge-verdict <!-- note --> waive finding example-4 sha ${WAIVER_SHA} --reason because html`;
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const username = collaboratorPermissionLogin(url);
+      if (username !== null) {
+        lookedUp.push(username);
+        return jsonResponse({ permission: "write" }, {}, url.href);
+      }
+      if (url.pathname.endsWith(`/issues/${pullRequestNumber}/comments`)) {
+        return jsonResponse(
+          [
+            createPermissionComment(1, "fenced-user", "OWNER", "User", fenced),
+            createPermissionComment(2, "quoted-user", "OWNER", "User", quoted),
+            createPermissionComment(3, "case-user", "MEMBER", "User", variant),
+            createPermissionComment(4, "html-user", "COLLABORATOR", "User", html),
+          ],
+          {},
+          url.href,
+        );
+      }
+      return standard.fetcher(input, init);
+    };
+
+    const result = await createCollector(fetcher).collectPullRequest({
+      ...repository,
+      pullRequestNumber,
+    });
+
+    expect(lookedUp).toEqual(["case-user", "html-user"]);
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "case-user")
+        ?.authorPermission,
+    ).toBe("write");
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "html-user")
+        ?.authorPermission,
+    ).toBe("write");
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "fenced-user")
+        ?.authorPermission,
+    ).toBeUndefined();
+    expect(
+      result.conversationComments.find((comment) => comment.authorLogin === "quoted-user")
+        ?.authorPermission,
+    ).toBeUndefined();
   });
 
   it("collects body and verified head ancestors independently of evaluation SHA", async () => {

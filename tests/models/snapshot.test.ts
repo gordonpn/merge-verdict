@@ -72,6 +72,7 @@ describe("ReviewSnapshotSchema", () => {
       { id: "new" },
       { updatedAt: "2026-11-14T12:01:00Z" },
       { bodyDigest: "edited" },
+      { authorPermission: "write" },
     ]) {
       expect(
         computeStateFingerprint({

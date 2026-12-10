@@ -16,6 +16,7 @@ function comment(overrides: Partial<GitHubConversationComment> = {}): GitHubConv
     authorLogin: "gordonpn",
     authorType: "User",
     authorAssociation: "OWNER",
+    authorPermission: "admin",
     body: `/merge-verdict waive reviewer deepseek-review sha ${HEAD_SHA} --reason Verified false positive`,
     bodyDigest: "digest",
     createdAt: "2026-12-01T12:00:00Z",
@@ -25,35 +26,152 @@ function comment(overrides: Partial<GitHubConversationComment> = {}): GitHubConv
 }
 
 describe("isAuthorizedWaiverActor", () => {
-  it.each(["OWNER", "MEMBER", "COLLABORATOR"])(
-    "authorizes human User comments with association %s",
-    (association) => {
-      expect(
-        isAuthorizedWaiverActor({
-          authorLogin: "maintainer",
-          authorType: "User",
-          authorAssociation: association,
-        }),
-      ).toBe(true);
-    },
-  );
+  it.each([
+    ["OWNER", "admin"],
+    ["OWNER", "maintain"],
+    ["OWNER", "write"],
+    ["MEMBER", "admin"],
+    ["MEMBER", "maintain"],
+    ["MEMBER", "write"],
+    ["COLLABORATOR", "admin"],
+    ["COLLABORATOR", "maintain"],
+    ["COLLABORATOR", "write"],
+  ] as const)("authorizes %s with repository permission %s", (association, permission) => {
+    expect(
+      isAuthorizedWaiverActor({
+        authorLogin: "maintainer",
+        authorType: "User",
+        authorAssociation: association,
+        authorPermission: permission,
+      }),
+    ).toBe(true);
+  });
+
+  it("accepts a trimmed repository permission", () => {
+    expect(
+      isAuthorizedWaiverActor({
+        authorLogin: "maintainer",
+        authorType: "User",
+        authorAssociation: "OWNER",
+        authorPermission: " WRITE ",
+      }),
+    ).toBe(true);
+  });
 
   it.each([
-    { authorLogin: null, authorType: "User", authorAssociation: "OWNER" },
-    { authorLogin: "", authorType: "User", authorAssociation: "OWNER" },
-    { authorLogin: "helper[bot]", authorType: "User", authorAssociation: "OWNER" },
-    { authorLogin: "maintainer", authorType: "Bot", authorAssociation: "OWNER" },
-    { authorLogin: "maintainer", authorType: null, authorAssociation: "OWNER" },
-    { authorLogin: "maintainer", authorType: "User", authorAssociation: "CONTRIBUTOR" },
-    { authorLogin: "maintainer", authorType: "User", authorAssociation: "FIRST_TIME_CONTRIBUTOR" },
-    { authorLogin: "maintainer", authorType: "User", authorAssociation: "NONE" },
-    { authorLogin: "maintainer", authorType: "User", authorAssociation: null },
+    {
+      authorLogin: null,
+      authorType: "User",
+      authorAssociation: "OWNER",
+      authorPermission: "admin",
+    },
+    { authorLogin: "", authorType: "User", authorAssociation: "OWNER", authorPermission: "admin" },
+    {
+      authorLogin: "helper[bot]",
+      authorType: "User",
+      authorAssociation: "OWNER",
+      authorPermission: "admin",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "Bot",
+      authorAssociation: "OWNER",
+      authorPermission: "admin",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: null,
+      authorAssociation: "OWNER",
+      authorPermission: "admin",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: "CONTRIBUTOR",
+      authorPermission: "admin",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: "FIRST_TIME_CONTRIBUTOR",
+      authorPermission: "admin",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: "NONE",
+      authorPermission: "admin",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: null,
+      authorPermission: "admin",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: "OWNER",
+      authorPermission: "read",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: "OWNER",
+      authorPermission: "triage",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: "OWNER",
+      authorPermission: "none",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: "OWNER",
+      authorPermission: "",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: "OWNER",
+      authorPermission: "unknown",
+    },
+    {
+      authorLogin: "maintainer",
+      authorType: "User",
+      authorAssociation: "OWNER",
+      authorPermission: null,
+    },
+    { authorLogin: "maintainer", authorType: "User", authorAssociation: "OWNER" },
   ])("rejects unauthorized author %o fail-closed", (actor) => {
     expect(isAuthorizedWaiverActor(actor)).toBe(false);
   });
 });
 
 describe("parseMaintainerWaivers", () => {
+  it.each(["admin", "maintain", "write"] as const)(
+    "accepts an OWNER waiver when repository permission is %s",
+    (authorPermission) => {
+      const waivers = parseMaintainerWaivers([comment({ authorPermission })], HEAD_SHA);
+      expect(waivers).toHaveLength(1);
+      expect(waivers[0]?.authorAssociation).toBe("OWNER");
+    },
+  );
+
+  it.each(["read", "triage", "none"] as const)(
+    "rejects an OWNER waiver when repository permission is %s",
+    (authorPermission) => {
+      expect(parseMaintainerWaivers([comment({ authorPermission })], HEAD_SHA)).toEqual([]);
+    },
+  );
+
+  it("rejects an OWNER waiver when repository permission is missing", () => {
+    const { authorPermission: _permission, ...withoutPermission } = comment();
+    expect(parseMaintainerWaivers([withoutPermission], HEAD_SHA)).toEqual([]);
+  });
+
   it("parses valid reviewer and finding waivers across authorized associations and canonicalizes SHA", () => {
     const waivers = parseMaintainerWaivers(
       [
