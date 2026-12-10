@@ -192,7 +192,7 @@ jobs:
 
 ### Maintainer Waiver Commands
 
-Repository maintainers (`OWNER`, `MEMBER`, or `COLLABORATOR` with a `User` account) can waive a non-`FAILED` reviewer or a non-thread finding for a single 40-character head SHA by posting a PR comment outside code fences, blockquotes, and HTML comments:
+Repository maintainers (`OWNER`, `MEMBER`, or `COLLABORATOR` with a `User` account) can waive a non-`FAILED` reviewer or a non-thread finding for a single 40-character head SHA by posting a PR comment outside code fences, blockquotes, and HTML comments. Affiliation alone is not sufficient. Effective repository permission must be `write`, `maintain`, or `admin`:
 
 ```text
 /merge-verdict waive reviewer <reviewer-id> sha <40-hex-head-sha> --reason <rationale>

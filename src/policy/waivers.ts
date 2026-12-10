@@ -323,13 +323,25 @@ function normalizeAssociation(value: string | null | undefined): WaiverAuthorAss
   return null;
 }
 
+const WAIVER_REPOSITORY_PERMISSIONS = new Set(["admin", "maintain", "write"]);
+
+function hasWaiverRepositoryPermission(value: string | null | undefined): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  return WAIVER_REPOSITORY_PERMISSIONS.has(value.trim().toLowerCase());
+}
+
 /**
- * Verifies that a conversation comment author is an authenticated human repository maintainer.
+ * Verifies that a conversation comment author is a human maintainer who can waive.
+ * OWNER, MEMBER, or COLLABORATOR affiliation is not sufficient. The effective
+ * repository permission must be write, maintain, or admin. A missing permission denies.
  */
 export function isAuthorizedWaiverActor(comment: {
   readonly authorLogin: string | null;
   readonly authorType?: string | null;
   readonly authorAssociation?: string | null;
+  readonly authorPermission?: string | null;
 }): boolean {
   const login = typeof comment.authorLogin === "string" ? comment.authorLogin.trim() : "";
   if (login.length === 0 || login.toLowerCase().endsWith("[bot]")) {
@@ -339,7 +351,10 @@ export function isAuthorizedWaiverActor(comment: {
   if (authorType.toLowerCase() !== "user") {
     return false;
   }
-  return normalizeAssociation(comment.authorAssociation) !== null;
+  return (
+    normalizeAssociation(comment.authorAssociation) !== null &&
+    hasWaiverRepositoryPermission(comment.authorPermission)
+  );
 }
 
 function parseTimestampMs(timestamp: string): number {
@@ -364,6 +379,7 @@ function isNewerCandidate(
 
 /**
  * Extracts authorized maintainer waivers matching the current PR head SHA from conversation comments.
+ * Affiliation alone is not enough: the author also needs write, maintain, or admin permission.
  * Commands inside Markdown code blocks, blockquotes, or HTML comment blocks are ignored.
  * Comment markers are scanned in order. An unclosed marker hides the rest of the comment.
  * A command after the closing marker still applies.

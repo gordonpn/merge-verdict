@@ -168,11 +168,21 @@ export interface GitHubChangedFile {
   readonly changeType: string | null;
 }
 
+const REPOSITORY_PERMISSIONS = ["admin", "maintain", "write", "triage", "read", "none"] as const;
+
+/**
+ * Effective permission from the repository collaborators API.
+ * `none` means the user is not a collaborator.
+ */
+export type GitHubRepositoryPermission = (typeof REPOSITORY_PERMISSIONS)[number];
+
 export interface GitHubConversationComment {
   readonly id: number;
   readonly authorLogin: string | null;
   readonly authorType?: string | null;
   readonly authorAssociation?: string | null;
+  /** Missing when unknown. Absence cannot authorize a maintainer waiver. */
+  readonly authorPermission?: GitHubRepositoryPermission | null;
   readonly body: string | null;
   readonly bodyDigest: string | null;
   readonly createdAt: string;
@@ -943,6 +953,105 @@ async function getPolicyContent(
   }
 }
 
+const MAX_WAIVER_AUTHOR_PERMISSION_LOOKUPS = 20;
+
+interface WaiverPermissionSubject {
+  readonly user?: { readonly login?: string | null; readonly type?: string | null } | null;
+  readonly author_association?: string | null;
+}
+
+function parseRepositoryPermission(value: unknown): GitHubRepositoryPermission | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const normalized = value.trim().toLowerCase();
+  for (const permission of REPOSITORY_PERMISSIONS) {
+    if (permission === normalized) {
+      return permission;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Login of a human OWNER, MEMBER, or COLLABORATOR.
+ * Other authors cannot waive, so they are not looked up.
+ */
+function waiverPermissionLogin(comment: WaiverPermissionSubject): string | null {
+  const login = typeof comment.user?.login === "string" ? comment.user.login.trim() : "";
+  if (login.length === 0 || login.toLowerCase().endsWith("[bot]")) {
+    return null;
+  }
+  const authorType =
+    typeof comment.user?.type === "string" ? comment.user.type.trim().toLowerCase() : "";
+  if (authorType !== "user") {
+    return null;
+  }
+  const association =
+    typeof comment.author_association === "string"
+      ? comment.author_association.trim().toUpperCase()
+      : "";
+  if (association !== "OWNER" && association !== "MEMBER" && association !== "COLLABORATOR") {
+    return null;
+  }
+  return login;
+}
+
+async function lookupCollaboratorPermission(
+  rest: Octokit,
+  owner: string,
+  repo: string,
+  username: string,
+): Promise<GitHubRepositoryPermission | undefined> {
+  try {
+    // withRestRetries already retries this call. A nested retry() would multiply attempts.
+    const { data } = await rest.rest.repos.getCollaboratorPermissionLevel({
+      owner,
+      repo,
+      username,
+    });
+    return parseRepositoryPermission(asRecord(data)?.permission);
+  } catch (error) {
+    // 404 is not a collaborator. Any other failure stays unknown for this author only.
+    if (getStatus(error) === 404) {
+      return "none";
+    }
+    return undefined;
+  }
+}
+
+async function collectWaiverAuthorPermissions(
+  rest: Octokit,
+  owner: string,
+  repo: string,
+  comments: readonly WaiverPermissionSubject[],
+): Promise<ReadonlyMap<string, GitHubRepositoryPermission>> {
+  const permissions = new Map<string, GitHubRepositoryPermission>();
+  const seen = new Set<string>();
+  let lookups = 0;
+  for (const comment of comments) {
+    const login = waiverPermissionLogin(comment);
+    if (login === null) {
+      continue;
+    }
+    const cacheKey = login.toLowerCase();
+    if (seen.has(cacheKey)) {
+      continue;
+    }
+    seen.add(cacheKey);
+    // Authors past the cap stay unknown and cannot waive.
+    if (lookups >= MAX_WAIVER_AUTHOR_PERMISSION_LOOKUPS) {
+      continue;
+    }
+    lookups += 1;
+    const permission = await lookupCollaboratorPermission(rest, owner, repo, login);
+    if (permission !== undefined) {
+      permissions.set(cacheKey, permission);
+    }
+  }
+  return permissions;
+}
+
 /**
  * Collects pull request state from GitHub REST and GraphQL APIs.
  *
@@ -1148,6 +1257,13 @@ export class GitHubCollector {
           })
         : undefined;
 
+    const authorPermissions = await collectWaiverAuthorPermissions(
+      this.rest,
+      owner,
+      repo,
+      comments,
+    );
+
     return {
       repository: `${owner}/${repo}`,
       pullRequestNumber,
@@ -1168,16 +1284,22 @@ export class GitHubCollector {
       changedFilePaths: changedFiles.map((file) => file.path),
       changedFiles,
       reviewThreads,
-      conversationComments: comments.map((comment) => ({
-        id: comment.id,
-        authorLogin: comment.user?.login ?? null,
-        authorType: comment.user?.type ?? null,
-        authorAssociation: comment.author_association ?? null,
-        body: comment.body ?? null,
-        bodyDigest: digestBody(comment.body ?? null),
-        createdAt: comment.created_at,
-        updatedAt: comment.updated_at,
-      })),
+      conversationComments: comments.map((comment) => {
+        const login =
+          typeof comment.user?.login === "string" ? comment.user.login.trim().toLowerCase() : "";
+        const authorPermission = authorPermissions.get(login);
+        return {
+          id: comment.id,
+          authorLogin: comment.user?.login ?? null,
+          authorType: comment.user?.type ?? null,
+          authorAssociation: comment.author_association ?? null,
+          ...(authorPermission === undefined ? {} : { authorPermission }),
+          body: comment.body ?? null,
+          bodyDigest: digestBody(comment.body ?? null),
+          createdAt: comment.created_at,
+          updatedAt: comment.updated_at,
+        };
+      }),
       reviews: reviews.map((review) => ({
         id: review.id,
         reviewerLogin: review.user?.login ?? null,
