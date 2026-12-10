@@ -121,6 +121,9 @@ jobs:
             exit 1
           }
           if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            if [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ]]; then
+              fail_resolution "workflow_dispatch requires a canonical pull_request_number."
+            fi
             fail_resolution "Expected a canonical positive pull request number."
           fi
           for delay in 1 2 0; do

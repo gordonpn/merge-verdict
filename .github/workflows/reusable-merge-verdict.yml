@@ -1,0 +1,350 @@
+name: reusable-merge-verdict
+
+# Reusable caller workflows declare only `on: workflow_call`. Callers own event,
+# review, and check_run filters and pass pull_request_number explicitly. This
+# workflow resolves the head and rejects fork heads through the pulls API, so
+# publication does not depend on the shape of github.event. Callers grant at least:
+#   contents: read, pull-requests: read, checks: write, statuses: read,
+#   issues: read, actions: read
+# because GitHub Actions reusable workflows cannot exceed caller permission ceilings.
+
+on:
+  workflow_call:
+    inputs:
+      allowed_workflows:
+        description: "Optional comma- or newline-separated list of caller workflow_run names permitted to trigger evaluation"
+        required: false
+        type: string
+        default: ""
+      config_path:
+        description: "Repository-relative path to the verification policy configuration file"
+        required: false
+        type: string
+        default: ".github/merge-verdict.yml"
+      fail_fast:
+        description: "Exit with a non-zero code when the terminal verdict is FAIL, STALE, or ERROR"
+        required: false
+        type: boolean
+        default: false
+      pull_request_number:
+        description: "Pull request number in the caller repository. The workflow resolves the head through the pulls API."
+        required: true
+        type: string
+      check_name:
+        description: "Check run name for in-progress and setup-failure publication. Must match approval.requiredCheck."
+        required: false
+        type: string
+        default: "merge-verdict"
+      runtime_ref:
+        description: "Immutable 40-character commit SHA of gordonpn/merge-verdict to execute (match the commit SHA pinned in uses:)"
+        required: true
+        type: string
+    secrets:
+      approval_token:
+        description: "Optional token with pull-requests: write permission forwarded via INPUT_APPROVAL-TOKEN (activated when #307 lands on main)"
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: write
+  statuses: read
+  issues: read
+  actions: read
+
+jobs:
+  resolve-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+      error: ${{ steps.head.outputs.error }}
+      artifact_name: ${{ steps.bundle-digest.outputs.artifact_name }}
+      bundle_sha256: ${{ steps.bundle-digest.outputs.sha256 }}
+    steps:
+      - id: head
+        name: Resolve the publication head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pull_request_number }}
+        run: |
+          fail_resolution() {
+            local message="$1"
+            echo "::error::$message"
+            if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+              printf 'error=%s\n' "$message" >> "$GITHUB_OUTPUT"
+            fi
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "## Merge Verdict: ERROR"
+                echo ""
+                echo "- **Stage:** Pre-evaluation head resolution"
+                echo "- **Reason:** $message"
+                echo "- **Check Run:** Not published (no trusted pull request head could be resolved)"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          }
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            fail_resolution "reusable-merge-verdict requires a canonical pull_request_number."
+          fi
+          sha=""
+          head_repo=""
+          for delay in 1 2 0; do
+            if meta="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.head.sha, .head.repo.full_name] | @tsv' 2>&1)"; then
+              sha="${meta%%$'\t'*}"
+              head_repo="${meta#*$'\t'}"
+              if [[ "$head_repo" != "$GITHUB_REPOSITORY" ]]; then
+                fail_resolution "Fork pull requests are not evaluated."
+              fi
+              break
+            fi
+            if [[ "$delay" == 0 ]] || ! grep -Eiq 'HTTP (429|5[0-9]{2})|HTTP 403.*(rate limit|abuse)|API rate limit exceeded|secondary rate limit' <<< "$meta"; then
+              printf '%s\n' "$meta" >&2
+              fail_resolution "Unable to resolve the PR head. Verify PR access or redispatch after GitHub recovers."
+            fi
+            sleep "$delay"
+          done
+          if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+            fail_resolution "GitHub did not return a valid pull request head SHA."
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Validate runtime reference
+        env:
+          RUNTIME_REF: ${{ inputs.runtime_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RUNTIME_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid runtime_ref input; expected 40-character commit SHA."
+            exit 1
+          fi
+
+      - name: Checkout Merge Verdict runtime
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: gordonpn/merge-verdict
+          ref: ${{ inputs.runtime_ref }}
+          path: .merge-verdict-runtime
+          persist-credentials: false
+
+      - id: bundle-check
+        name: Check for prebuilt action bundle
+        run: |
+          set -euo pipefail
+          if [[ -f ".merge-verdict-runtime/dist/action.js" ]]; then
+            echo "prebuilt=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prebuilt=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup pnpm
+        if: steps.bundle-check.outputs.prebuilt != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        if: steps.bundle-check.outputs.prebuilt != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: .merge-verdict-runtime/pnpm-lock.yaml
+
+      - name: Install dependencies
+        if: steps.bundle-check.outputs.prebuilt != 'true'
+        working-directory: .merge-verdict-runtime
+        run: pnpm install --frozen-lockfile
+
+      - name: Build action bundle
+        if: steps.bundle-check.outputs.prebuilt != 'true'
+        working-directory: .merge-verdict-runtime
+        run: pnpm run build
+
+      - id: bundle-digest
+        name: Compute action bundle digest
+        run: |
+          set -euo pipefail
+          sha256="$(sha256sum .merge-verdict-runtime/dist/action.js | cut -d" " -f1)"
+          printf 'sha256=%s\nartifact_name=merge-verdict-bundle-%s-%s-%s\n' \
+            "$sha256" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${sha256:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload action bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.bundle-digest.outputs.artifact_name }}
+          path: .merge-verdict-runtime/dist/action.js
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  evaluate:
+    name: runner / merge-verdict
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: resolve-head
+    if: ${{ needs.resolve-head.result == 'success' }}
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: write
+      statuses: read
+      issues: read
+      actions: read
+    concurrency:
+      group: merge-verdict-publisher-${{ github.repository }}-${{ needs.resolve-head.outputs.sha }}
+      cancel-in-progress: false
+    steps:
+      - id: mark-in-progress
+        name: Mark merge-verdict check in progress
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+          CHECK_NAME: ${{ inputs.check_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid resolved head SHA."
+            exit 1
+          fi
+          check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'
+          if [[ ! "$CHECK_NAME" =~ $check_name_pattern ]]; then
+            echo "::error::Invalid merge-verdict check name."
+            exit 1
+          fi
+          check_id="$(gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+            -f name="$CHECK_NAME" \
+            -f head_sha="$HEAD_SHA" \
+            -f external_id="merge-verdict:${HEAD_SHA}" \
+            -f status=in_progress \
+            --jq '.id')"
+          if [[ ! "$check_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::GitHub did not return a merge-verdict check run id."
+            exit 1
+          fi
+          echo "check_id=$check_id" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+
+      - name: Download action bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.resolve-head.outputs.artifact_name }}
+          path: dist
+
+      - name: Verify action bundle digest
+        env:
+          BUNDLE_SHA256: ${{ needs.resolve-head.outputs.bundle_sha256 }}
+        run: 'set -euo pipefail; [[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] && printf "%s  dist/action.js\n" "$BUNDLE_SHA256" | sha256sum -c -'
+
+      - id: merge-verdict
+        name: Run Merge Verdict
+        env:
+          INPUT_GITHUB-TOKEN: ${{ github.token }}
+          INPUT_APPROVAL-TOKEN: ${{ secrets.approval_token }}
+          INPUT_CONFIG-PATH: ${{ inputs.config_path }}
+          INPUT_FAIL-FAST: ${{ inputs.fail_fast }}
+          INPUT_PULL-REQUEST-NUMBER: ${{ inputs.pull_request_number }}
+          INPUT_ALLOWED-WORKFLOWS: ${{ inputs.allowed_workflows }}
+          MERGE_VERDICT_LOCKED_HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+        run: node dist/action.js
+
+      - name: Finalize merge-verdict check on unhandled failure
+        # publishCheckRun skips STALE when this owned placeholder is still in progress.
+        # fail_fast defaults to false, so the action exits 0 and the check would stay open.
+        if: ${{ always() && steps.mark-in-progress.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+          CHECK_ID: ${{ steps.mark-in-progress.outputs.check_id }}
+          VERDICT: ${{ steps.merge-verdict.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          VERDICT="${VERDICT:-}"
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$CHECK_ID" =~ ^[0-9]+$ ]]; then
+            exit 0
+          fi
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" --jq '[.status, (.output.title // "")] | join("\t")')"
+          status="${latest%%$'\t'*}"
+          check_title="${latest#*$'\t'}"
+          if [[ "$status" == "completed" ]]; then
+            exit 0
+          fi
+          # A titled check was published by the action, including PENDING.
+          case "$check_title" in
+            "Merge Verdict:"*) exit 0 ;;
+          esac
+          if [[ "$status" != "in_progress" ]]; then
+            echo "::error::Unexpected merge-verdict check status '$status'."
+            exit 1
+          fi
+          conclusion=failure
+          title="Merge Verdict: ERROR"
+          summary="Evaluation failed before publishing a terminal verdict. Re-run or dispatch merge-verdict to retry."
+          if [[ "$VERDICT" == "STALE" ]]; then
+            conclusion=action_required
+            title="Merge Verdict: STALE"
+            summary="The evaluation was stale before it could finish this check. Re-run or dispatch merge-verdict to retry."
+          fi
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" \
+            -f status=completed \
+            -f "conclusion=${conclusion}" \
+            -f "output[title]=${title}" \
+            -f "output[summary]=${summary}" >/dev/null
+
+  # Later resolve-head steps can fail after a trusted SHA was written.
+  # Publish a completed failure for that SHA only. Never invent a SHA.
+  report-head-failure:
+    needs: resolve-head
+    if: ${{ failure() && needs.resolve-head.outputs.sha != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      checks: write
+    concurrency:
+      group: merge-verdict-publisher-${{ github.repository }}-${{ needs.resolve-head.outputs.sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Publish merge-verdict failure for a resolved head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+          CHECK_NAME: ${{ inputs.check_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Refusing to publish a merge-verdict check without a resolved head SHA."
+            exit 1
+          fi
+          check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'
+          if [[ ! "$CHECK_NAME" =~ $check_name_pattern ]]; then
+            echo "::error::Invalid merge-verdict check name."
+            exit 1
+          fi
+          # Same-run evaluate does not start when resolve-head fails. A prior run
+          # may still hold an in_progress check for this SHA. Update that run.
+          existing_id="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?per_page=100" \
+            --jq "[.check_runs[] | select(.name==\"${CHECK_NAME}\" and .status==\"in_progress\") | .id] | first // empty")"
+          if [[ "$existing_id" =~ ^[0-9]+$ ]]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/check-runs/${existing_id}" \
+              -f status=completed \
+              -f conclusion=failure \
+              -f 'output[title]=Merge Verdict: ERROR' \
+              -f 'output[summary]=Pre-evaluation setup failed after resolving the PR head SHA. Re-run or dispatch merge-verdict to retry.' >/dev/null
+          else
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+              -f name="$CHECK_NAME" \
+              -f head_sha="$HEAD_SHA" \
+              -f external_id="merge-verdict:${HEAD_SHA}" \
+              -f status=completed \
+              -f conclusion=failure \
+              -f 'output[title]=Merge Verdict: ERROR' \
+              -f 'output[summary]=Pre-evaluation setup failed after resolving the PR head SHA. Re-run or dispatch merge-verdict to retry.' >/dev/null
+          fi
