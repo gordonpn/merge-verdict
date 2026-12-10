@@ -128,6 +128,7 @@ describe("reusable merge-verdict workflow", () => {
     const workflowText = readFileSync(reusableWorkflowPath, "utf8");
     expect(workflowText).not.toContain("does not forward the caller event payload");
     expect(workflowText).not.toContain("does not receive the caller event");
+    expect(workflowText).not.toContain("inputs.check_name");
     expect(callConfig?.inputs?.runtime_ref).toMatchObject({
       required: true,
       type: "string",
@@ -146,6 +147,7 @@ describe("reusable merge-verdict workflow", () => {
     expect(gate).toBeUndefined();
     expect(headStep?.env?.PR_NUMBER).toBe(["$", "{{ inputs.pull_request_number }}"].join(""));
     expect(headStep?.run).toContain("head.repo.full_name");
+    expect(headStep?.run).toContain(".base.sha");
     expect(headStep?.run).not.toContain("github.event");
   });
 
@@ -199,6 +201,27 @@ describe("reusable merge-verdict workflow", () => {
       path: ".merge-verdict-runtime",
       "persist-credentials": false,
     });
+    const checkoutIndex = resolveSteps.findIndex((step) =>
+      step.uses?.startsWith("actions/checkout"),
+    );
+    const nodeIndex = resolveSteps.findIndex(
+      (step) => step.name === "Setup Node.js for policy read",
+    );
+    const policyIndex = resolveSteps.findIndex((step) => step.id === "policy-check");
+    const installIndex = resolveSteps.findIndex((step) => step.name === "Install dependencies");
+    expect(nodeIndex).toBeGreaterThan(checkoutIndex);
+    expect(policyIndex).toBeGreaterThan(nodeIndex);
+    expect(installIndex).toBeGreaterThan(policyIndex);
+    expect(resolveHead?.outputs?.check_name).toBe(
+      ["$", "{{ steps.policy-check.outputs.check_name }}"].join(""),
+    );
+    const policyStep = resolveSteps[policyIndex];
+    expect(policyStep?.env?.BASE_SHA).toBe(["$", "{{ steps.head.outputs.base_sha }}"].join(""));
+    expect(policyStep?.env?.CONFIG_PATH).toBe(["$", "{{ inputs.config_path }}"].join(""));
+    expect(policyStep?.run).toContain(["?ref=", "$", "{BASE_SHA}"].join(""));
+    expect(policyStep?.run).toContain("read-required-check.mjs");
+    expect(policyStep?.run).not.toContain("inputs.check_name");
+    expect(policyStep?.run).not.toContain("steps.head.outputs.sha");
 
     const bundleCheckStep = resolveSteps.find((step) => step.id === "bundle-check");
     expect(bundleCheckStep?.run).toContain(".merge-verdict-runtime/dist/action.js");
@@ -223,7 +246,7 @@ describe("reusable merge-verdict workflow", () => {
     expect(runIndex).toBeGreaterThan(invalidateIndex);
     expect(finalizeIndex).toBeGreaterThan(runIndex);
     expect(evaluateSteps[invalidateIndex]?.env?.CHECK_NAME).toBe(
-      ["$", "{{ inputs.check_name }}"].join(""),
+      ["$", "{{ needs.resolve-head.outputs.check_name }}"].join(""),
     );
     expect(evaluateSteps[invalidateIndex]?.run).toContain("status=in_progress");
     expect(evaluateSteps[invalidateIndex]?.run).toContain("--jq '.id'");
@@ -329,9 +352,12 @@ describe("reusable merge-verdict workflow", () => {
       );
       expect(readFileSync(fork.ghLogPath, "utf8")).toContain("head.repo.full_name");
 
-      const sameRepo = run(`${validSha}\tgordonpn/merge-verdict`);
+      const baseSha = "fedcba9876543210fedcba9876543210fedcba98";
+      const sameRepo = run(`${validSha}\tgordonpn/merge-verdict\t${baseSha}`);
       expect(sameRepo.result.status).toBe(0);
-      expect(readFileSync(sameRepo.outputPath, "utf8")).toBe(`sha=${validSha}\n`);
+      expect(readFileSync(sameRepo.outputPath, "utf8")).toBe(
+        `sha=${validSha}\nbase_sha=${baseSha}\n`,
+      );
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -461,6 +487,11 @@ describe("reusable merge-verdict workflow", () => {
         return { result, ghLogPath };
       };
 
+      const unavailable = run(validSha, "");
+      expect(unavailable.result.status).toBe(0);
+      expect(unavailable.result.stdout).toContain("Policy check name is unavailable.");
+      expect(readFileSync(unavailable.ghLogPath, "utf8")).toBe("");
+
       const rejected = run("not-a-sha");
       expect(rejected.result.status).toBe(1);
       expect(rejected.result.stdout).toContain("Refusing to publish");
@@ -497,6 +528,80 @@ describe("reusable merge-verdict workflow", () => {
       expect(patchLog).toContain("check-runs/12345");
       expect(patchLog).toContain("conclusion=failure");
       expect(patchLog).not.toContain("--method POST");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads approval.requiredCheck from the base revision", () => {
+    const workflow = parse(readFileSync(reusableWorkflowPath, "utf8")) as ReusableWorkflow;
+    const policyScript = workflow.jobs?.["resolve-head"]?.steps?.find(
+      (step) => step.id === "policy-check",
+    )?.run;
+    expect(policyScript).toBeDefined();
+    if (policyScript === undefined) return;
+
+    const tempDir = mkdtempSync(join(tmpdir(), "merge-verdict-policy-check-"));
+    try {
+      const binDir = join(tempDir, "bin");
+      const runtimeScripts = join(tempDir, ".merge-verdict-runtime", "scripts");
+      mkdirSync(binDir);
+      mkdirSync(runtimeScripts, { recursive: true });
+      const fixturesDir = fileURLToPath(new URL("../fixtures/resolve-head/", import.meta.url));
+      const ghStub = join(binDir, "gh");
+      copyFileSync(join(fixturesDir, "gh-stub.sh"), ghStub);
+      chmodSync(ghStub, 0o755);
+      const base64Stub = join(binDir, "base64");
+      writeFileSync(
+        base64Stub,
+        "#!/bin/bash\npython3 -c 'import sys,base64; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))'\n",
+      );
+      chmodSync(base64Stub, 0o755);
+      copyFileSync(
+        fileURLToPath(new URL("../../scripts/read-required-check.mjs", import.meta.url)),
+        join(runtimeScripts, "read-required-check.mjs"),
+      );
+
+      const baseSha = "fedcba9876543210fedcba9876543210fedcba98";
+      const headSha = "0123456789abcdef0123456789abcdef01234567";
+      const run = (configPath: string, policy: string) => {
+        const caseDir = mkdtempSync(join(tempDir, "case-"));
+        const outputPath = join(caseDir, "output.txt");
+        const ghLogPath = join(caseDir, "gh.log");
+        const content = Buffer.from(policy, "utf8").toString("base64");
+        const payload = JSON.stringify({ type: "file", encoding: "base64", content });
+        const result = spawnSync("bash", ["-euo", "pipefail", "-c", policyScript], {
+          encoding: "utf8",
+          cwd: tempDir,
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH ?? ""}`,
+            GITHUB_OUTPUT: outputPath,
+            GITHUB_REPOSITORY: "gordonpn/merge-verdict",
+            BASE_SHA: baseSha,
+            CONFIG_PATH: configPath,
+            STUB_GH_EXIT: "0",
+            STUB_GH_STDOUT: payload,
+            STUB_GH_LOG: ghLogPath,
+          },
+        });
+        return { result, outputPath, ghLogPath };
+      };
+
+      const custom = run(".github/merge-verdict.yml", "approval:\n  required_check: policy gate\n");
+      expect(custom.result.status).toBe(0);
+      expect(readFileSync(custom.outputPath, "utf8")).toBe("check_name=policy gate\n");
+      const customLog = readFileSync(custom.ghLogPath, "utf8");
+      expect(customLog).toContain(`?ref=${baseSha}`);
+      expect(customLog).not.toContain(headSha);
+
+      const omitted = run(".github/merge-verdict.yml", "approval:\n  providers:\n    - none\n");
+      expect(omitted.result.status).toBe(0);
+      expect(readFileSync(omitted.outputPath, "utf8")).toBe("check_name=merge-verdict\n");
+
+      const escaped = run("../secrets.yml", "approval:\n  required_check: policy gate\n");
+      expect(escaped.result.status).toBe(1);
+      expect(escaped.result.stdout).toContain("config_path must be a normalized");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

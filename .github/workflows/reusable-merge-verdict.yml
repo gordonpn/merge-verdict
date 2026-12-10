@@ -31,7 +31,7 @@ on:
         required: true
         type: string
       check_name:
-        description: "Check run name for in-progress and setup-failure publication. Must match approval.requiredCheck."
+        description: "Ignored. Setup publication uses approval.requiredCheck from the protected base policy. An omitted value publishes as merge-verdict."
         required: false
         type: string
         default: "merge-verdict"
@@ -62,6 +62,7 @@ jobs:
     outputs:
       sha: ${{ steps.head.outputs.sha }}
       error: ${{ steps.head.outputs.error }}
+      check_name: ${{ steps.policy-check.outputs.check_name }}
       artifact_name: ${{ steps.bundle-digest.outputs.artifact_name }}
       bundle_sha256: ${{ steps.bundle-digest.outputs.sha256 }}
     steps:
@@ -93,10 +94,13 @@ jobs:
           fi
           sha=""
           head_repo=""
+          base_sha=""
           for delay in 1 2 0; do
-            if meta="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.head.sha, .head.repo.full_name] | @tsv' 2>&1)"; then
+            if meta="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.head.sha, .head.repo.full_name, .base.sha] | @tsv' 2>&1)"; then
               sha="${meta%%$'\t'*}"
-              head_repo="${meta#*$'\t'}"
+              rest="${meta#*$'\t'}"
+              head_repo="${rest%%$'\t'*}"
+              base_sha="${rest#*$'\t'}"
               if [[ "$head_repo" != "$GITHUB_REPOSITORY" ]]; then
                 fail_resolution "Fork pull requests are not evaluated."
               fi
@@ -111,7 +115,13 @@ jobs:
           if [[ ! "$sha" =~ ^[a-f0-9]{40}$ ]]; then
             fail_resolution "GitHub did not return a valid pull request head SHA."
           fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [[ ! "$base_sha" =~ ^[a-f0-9]{40}$ ]]; then
+            fail_resolution "GitHub did not return a valid pull request base SHA."
+          fi
+          {
+            echo "sha=$sha"
+            echo "base_sha=$base_sha"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Validate runtime reference
         env:
@@ -130,6 +140,57 @@ jobs:
           ref: ${{ inputs.runtime_ref }}
           path: .merge-verdict-runtime
           persist-credentials: false
+
+      - name: Setup Node.js for policy read
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+
+      # Read the protected base policy before install and build. Later setup
+      # failures publish under approval.requiredCheck. A failed read leaves
+      # check_name empty so report-head-failure does not guess a name.
+      - id: policy-check
+        name: Read approval.requiredCheck from the base revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.head.outputs.base_sha }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: |
+          set -euo pipefail
+          reject_config_path() {
+            echo "::error::config_path must be a normalized repository-relative file path."
+            exit 1
+          }
+          if [[ -z "${CONFIG_PATH}" || "${CONFIG_PATH}" == /* || "${CONFIG_PATH}" == *\\* || "${CONFIG_PATH}" == *:* || "${CONFIG_PATH}" == *'?'* || "${CONFIG_PATH}" == *'#'* || "${CONFIG_PATH}" == *'%'* ]]; then
+            reject_config_path
+          fi
+          if [[ "${CONFIG_PATH}" =~ [[:space:][:cntrl:]] ]]; then
+            reject_config_path
+          fi
+          IFS='/' read -r -a config_segments <<< "${CONFIG_PATH}"
+          for segment in "${config_segments[@]}"; do
+            if [[ -z "${segment}" || "${segment}" == "." || "${segment}" == ".." ]]; then
+              reject_config_path
+            fi
+          done
+          if [[ ! "${BASE_SHA}" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Invalid base SHA for policy lookup."
+            exit 1
+          fi
+          payload="$(gh api "repos/${GITHUB_REPOSITORY}/contents/${CONFIG_PATH}?ref=${BASE_SHA}")"
+          file_type="$(printf '%s\n' "${payload}" | jq -r '.type')"
+          encoding="$(printf '%s\n' "${payload}" | jq -r '.encoding')"
+          if [[ "${file_type}" != "file" || "${encoding}" != "base64" ]]; then
+            echo "::error::Policy at the base revision must be a base64 file."
+            exit 1
+          fi
+          check_name="$(printf '%s\n' "${payload}" | jq -r '.content' | tr -d '\n\r' | base64 -d | node .merge-verdict-runtime/scripts/read-required-check.mjs)"
+          check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'
+          if [[ ! "${check_name}" =~ $check_name_pattern ]]; then
+            echo "::error::Invalid merge-verdict check name."
+            exit 1
+          fi
+          printf 'check_name=%s\n' "${check_name}" >> "${GITHUB_OUTPUT}"
 
       - id: bundle-check
         name: Check for prebuilt action bundle
@@ -204,7 +265,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
-          CHECK_NAME: ${{ inputs.check_name }}
+          CHECK_NAME: ${{ needs.resolve-head.outputs.check_name }}
         run: |
           set -euo pipefail
           if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -316,9 +377,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
-          CHECK_NAME: ${{ inputs.check_name }}
+          CHECK_NAME: ${{ needs.resolve-head.outputs.check_name }}
         run: |
           set -euo pipefail
+          if [[ -z "$CHECK_NAME" ]]; then
+            echo "Policy check name is unavailable. Not publishing a setup failure on a default name."
+            exit 0
+          fi
           if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Refusing to publish a merge-verdict check without a resolved head SHA."
             exit 1

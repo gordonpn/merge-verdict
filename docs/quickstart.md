@@ -97,6 +97,8 @@ jobs:
       pull_request_number: ${{ (github.event_name == 'workflow_dispatch' && inputs.pull_request_number) || '' }}
 ```
 
+The reusable workflow publishes in-progress and setup-failure checks under `approval.required_check` from the base revision of `config_path`. It does not use the `check_name` input. An omitted `required_check` publishes as `merge-verdict`.
+
 ### Option B: Direct Action Caller (single-job alternative)
 
 To invoke the composite action directly in a single job without `reusable-merge-verdict.yml`, pin `gordonpn/merge-verdict@<release-sha>` to the full 40-character commit SHA of a tagged `vX.Y.Z` release ([#314](https://github.com/gordonpn/merge-verdict/issues/314)):
