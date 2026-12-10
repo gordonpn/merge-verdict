@@ -120,6 +120,14 @@ describe("reusable merge-verdict workflow", () => {
       type: "string",
     });
     expect(callConfig?.inputs?.pull_request_number?.default).toBeUndefined();
+    expect(callConfig?.inputs?.check_name).toMatchObject({
+      required: false,
+      type: "string",
+      default: "merge-verdict",
+    });
+    const workflowText = readFileSync(reusableWorkflowPath, "utf8");
+    expect(workflowText).not.toContain("does not forward the caller event payload");
+    expect(workflowText).not.toContain("does not receive the caller event");
     expect(callConfig?.inputs?.runtime_ref).toMatchObject({
       required: true,
       type: "string",
@@ -214,8 +222,13 @@ describe("reusable merge-verdict workflow", () => {
     expect(invalidateIndex).toBe(0);
     expect(runIndex).toBeGreaterThan(invalidateIndex);
     expect(finalizeIndex).toBeGreaterThan(runIndex);
+    expect(evaluateSteps[invalidateIndex]?.env?.CHECK_NAME).toBe(
+      ["$", "{{ inputs.check_name }}"].join(""),
+    );
     expect(evaluateSteps[invalidateIndex]?.run).toContain("status=in_progress");
     expect(evaluateSteps[invalidateIndex]?.run).toContain("--jq '.id'");
+    expect(evaluateSteps[invalidateIndex]?.run).toContain('name="$CHECK_NAME"');
+    expect(evaluateSteps[invalidateIndex]?.run).toContain('external_id="merge-verdict:');
     expect(evaluateSteps[finalizeIndex]?.if).toBe(["$", "{{ failure() }}"].join(""));
     expect(evaluateSteps[finalizeIndex]?.env?.VERDICT).toBeUndefined();
     expect(evaluateSteps[finalizeIndex]?.run).not.toContain("VERDICT");
@@ -397,7 +410,7 @@ describe("reusable merge-verdict workflow", () => {
       copyFileSync(join(fixturesDir, "gh-stub.sh"), ghStub);
       chmodSync(ghStub, 0o755);
       const validSha = "0123456789abcdef0123456789abcdef01234567";
-      const run = (headSha: string) => {
+      const run = (headSha: string, checkName = "merge-verdict", stdout = "") => {
         const caseDir = mkdtempSync(join(tempDir, "case-"));
         const ghLogPath = join(caseDir, "gh.log");
         writeFileSync(ghLogPath, "");
@@ -409,7 +422,9 @@ describe("reusable merge-verdict workflow", () => {
             GITHUB_REPOSITORY: "gordonpn/merge-verdict",
             GH_TOKEN: "test-token",
             HEAD_SHA: headSha,
+            CHECK_NAME: checkName,
             STUB_GH_EXIT: "0",
+            STUB_GH_STDOUT: stdout,
             STUB_GH_LOG: ghLogPath,
           },
         });
@@ -421,14 +436,29 @@ describe("reusable merge-verdict workflow", () => {
       expect(rejected.result.stdout).toContain("Refusing to publish");
       expect(readFileSync(rejected.ghLogPath, "utf8")).toBe("");
 
+      const invalidName = run(validSha, "merge-verdict;rm");
+      expect(invalidName.result.status).toBe(1);
+      expect(invalidName.result.stdout).toContain("Invalid merge-verdict check name.");
+      expect(readFileSync(invalidName.ghLogPath, "utf8")).toBe("");
+
       const published = run(validSha);
       expect(published.result.status).toBe(0);
       const ghLog = readFileSync(published.ghLogPath, "utf8");
       expect(ghLog).toContain("conclusion=failure");
       expect(ghLog).toContain(`head_sha=${validSha}`);
       expect(ghLog).toContain("name=merge-verdict");
+      expect(ghLog).toContain(`external_id=merge-verdict:${validSha}`);
+      expect(ghLog).toContain("--method POST");
       expect(ghLog).toContain("output[title]=Merge Verdict: ERROR");
       expect(ghLog).toContain("output[summary]=");
+
+      const patched = run(validSha, "merge-verdict", "12345");
+      expect(patched.result.status).toBe(0);
+      const patchLog = readFileSync(patched.ghLogPath, "utf8");
+      expect(patchLog).toContain("--method PATCH");
+      expect(patchLog).toContain("check-runs/12345");
+      expect(patchLog).toContain("conclusion=failure");
+      expect(patchLog).not.toContain("--method POST");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

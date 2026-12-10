@@ -1,9 +1,9 @@
 name: reusable-merge-verdict
 
-# Reusable caller workflows declare only `on: workflow_call`. GitHub does not
-# forward the caller event payload, so callers own event, review, and check_run
-# filters and pass pull_request_number explicitly. This workflow rejects fork
-# heads via the pulls API. Callers grant at least:
+# Reusable caller workflows declare only `on: workflow_call`. Callers own event,
+# review, and check_run filters and pass pull_request_number explicitly. This
+# workflow resolves the head and rejects fork heads through the pulls API, so
+# publication does not depend on the shape of github.event. Callers grant at least:
 #   contents: read, pull-requests: read, checks: write, statuses: read,
 #   issues: read, actions: read
 # because GitHub Actions reusable workflows cannot exceed caller permission ceilings.
@@ -27,9 +27,14 @@ on:
         type: boolean
         default: false
       pull_request_number:
-        description: "Pull request number in the caller repository. workflow_call does not receive the caller event, so this input is required."
+        description: "Pull request number in the caller repository. The workflow resolves the head through the pulls API."
         required: true
         type: string
+      check_name:
+        description: "Check run name for in-progress and setup-failure publication. Must match approval.requiredCheck."
+        required: false
+        type: string
+        default: "merge-verdict"
       runtime_ref:
         description: "Immutable 40-character commit SHA of gordonpn/merge-verdict to execute (match the commit SHA pinned in uses:)"
         required: true
@@ -197,15 +202,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+          CHECK_NAME: ${{ inputs.check_name }}
         run: |
           set -euo pipefail
           if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Invalid resolved head SHA."
             exit 1
           fi
+          if [[ ! "$CHECK_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$ ]]; then
+            echo "::error::Invalid merge-verdict check name."
+            exit 1
+          fi
           check_id="$(gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
-            -f name=merge-verdict \
+            -f name="$CHECK_NAME" \
             -f head_sha="$HEAD_SHA" \
+            -f external_id="merge-verdict:${HEAD_SHA}" \
             -f status=in_progress \
             --jq '.id')"
           if [[ ! "$check_id" =~ ^[0-9]+$ ]]; then
@@ -280,16 +291,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
+          CHECK_NAME: ${{ inputs.check_name }}
         run: |
           set -euo pipefail
           if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Refusing to publish a merge-verdict check without a resolved head SHA."
             exit 1
           fi
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
-            -f name=merge-verdict \
-            -f head_sha="$HEAD_SHA" \
-            -f status=completed \
-            -f conclusion=failure \
-            -f 'output[title]=Merge Verdict: ERROR' \
-            -f 'output[summary]=Pre-evaluation setup failed after resolving the PR head SHA. Re-run or dispatch merge-verdict to retry.' >/dev/null
+          if [[ ! "$CHECK_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$ ]]; then
+            echo "::error::Invalid merge-verdict check name."
+            exit 1
+          fi
+          # Same-run evaluate does not start when resolve-head fails. A prior run
+          # may still hold an in_progress check for this SHA. Update that run.
+          existing_id="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?per_page=100" \
+            --jq "[.check_runs[] | select(.name==\"${CHECK_NAME}\" and .status==\"in_progress\") | .id] | first // empty")"
+          if [[ "$existing_id" =~ ^[0-9]+$ ]]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/check-runs/${existing_id}" \
+              -f status=completed \
+              -f conclusion=failure \
+              -f 'output[title]=Merge Verdict: ERROR' \
+              -f 'output[summary]=Pre-evaluation setup failed after resolving the PR head SHA. Re-run or dispatch merge-verdict to retry.' >/dev/null
+          else
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+              -f name="$CHECK_NAME" \
+              -f head_sha="$HEAD_SHA" \
+              -f external_id="merge-verdict:${HEAD_SHA}" \
+              -f status=completed \
+              -f conclusion=failure \
+              -f 'output[title]=Merge Verdict: ERROR' \
+              -f 'output[summary]=Pre-evaluation setup failed after resolving the PR head SHA. Re-run or dispatch merge-verdict to retry.' >/dev/null
+          fi
