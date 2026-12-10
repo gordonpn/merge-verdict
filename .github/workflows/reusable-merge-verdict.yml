@@ -209,7 +209,8 @@ jobs:
             echo "::error::Invalid resolved head SHA."
             exit 1
           fi
-          if [[ ! "$CHECK_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$ ]]; then
+          check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'
+          if [[ ! "$CHECK_NAME" =~ $check_name_pattern ]]; then
             echo "::error::Invalid merge-verdict check name."
             exit 1
           fi
@@ -254,13 +255,17 @@ jobs:
         run: node dist/action.js
 
       - name: Finalize merge-verdict check on unhandled failure
-        if: ${{ failure() }}
+        # publishCheckRun skips STALE when this owned placeholder is still in progress.
+        # fail_fast defaults to false, so the action exits 0 and the check would stay open.
+        if: ${{ always() && steps.mark-in-progress.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.resolve-head.outputs.sha }}
           CHECK_ID: ${{ steps.mark-in-progress.outputs.check_id }}
+          VERDICT: ${{ steps.merge-verdict.outputs.verdict }}
         run: |
           set -euo pipefail
+          VERDICT="${VERDICT:-}"
           if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ || ! "$CHECK_ID" =~ ^[0-9]+$ ]]; then
             exit 0
           fi
@@ -268,11 +273,27 @@ jobs:
           if [[ "$latest" == "completed" ]]; then
             exit 0
           fi
+          # PASS, PENDING, and FAIL already published this check. STALE may not have.
+          if [[ "$VERDICT" == "PASS" || "$VERDICT" == "PENDING" || "$VERDICT" == "FAIL" ]]; then
+            exit 0
+          fi
+          conclusion=failure
+          title="Merge Verdict: ERROR"
+          summary="Evaluation failed before publishing a terminal verdict. Re-run or dispatch merge-verdict to retry."
+          if [[ "$VERDICT" == "STALE" ]]; then
+            conclusion=action_required
+            title="Merge Verdict: STALE"
+            summary="The evaluation was stale before it could finish this check. Re-run or dispatch merge-verdict to retry."
+          fi
+          if [[ "$latest" != "in_progress" ]]; then
+            echo "::error::Unexpected merge-verdict check status '$latest'."
+            exit 1
+          fi
           gh api --method PATCH "repos/${GITHUB_REPOSITORY}/check-runs/${CHECK_ID}" \
             -f status=completed \
-            -f conclusion=failure \
-            -f 'output[title]=Merge Verdict: ERROR' \
-            -f 'output[summary]=Evaluation failed before publishing a terminal verdict. Re-run or dispatch merge-verdict to retry.' >/dev/null
+            -f "conclusion=${conclusion}" \
+            -f "output[title]=${title}" \
+            -f "output[summary]=${summary}" >/dev/null
 
   # Later resolve-head steps can fail after a trusted SHA was written.
   # Publish a completed failure for that SHA only. Never invent a SHA.
@@ -298,7 +319,8 @@ jobs:
             echo "::error::Refusing to publish a merge-verdict check without a resolved head SHA."
             exit 1
           fi
-          if [[ ! "$CHECK_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$ ]]; then
+          check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'
+          if [[ ! "$CHECK_NAME" =~ $check_name_pattern ]]; then
             echo "::error::Invalid merge-verdict check name."
             exit 1
           fi

@@ -229,16 +229,26 @@ describe("reusable merge-verdict workflow", () => {
     expect(evaluateSteps[invalidateIndex]?.run).toContain("--jq '.id'");
     expect(evaluateSteps[invalidateIndex]?.run).toContain('name="$CHECK_NAME"');
     expect(evaluateSteps[invalidateIndex]?.run).toContain('external_id="merge-verdict:');
-    expect(evaluateSteps[finalizeIndex]?.if).toBe(["$", "{{ failure() }}"].join(""));
-    expect(evaluateSteps[finalizeIndex]?.env?.VERDICT).toBeUndefined();
-    expect(evaluateSteps[finalizeIndex]?.run).not.toContain("VERDICT");
-    expect(evaluateSteps[finalizeIndex]?.run).toContain(
-      ["check-runs/", "$", "{CHECK_ID}"].join(""),
+    expect(evaluateSteps[invalidateIndex]?.run).toContain(
+      "check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'",
     );
-    expect(evaluateSteps[finalizeIndex]?.run).toContain("--method PATCH");
-    expect(evaluateSteps[finalizeIndex]?.run).toContain('"$latest" == "completed"');
-    expect(evaluateSteps[finalizeIndex]?.run).toContain("conclusion=failure");
-    expect(evaluateSteps[finalizeIndex]?.run).toContain("output[title]=Merge Verdict: ERROR");
+    expect(evaluateSteps[finalizeIndex]?.if).toBe(
+      ["$", "{{ always() && steps.mark-in-progress.outcome == 'success' }}"].join(""),
+    );
+    expect(evaluateSteps[finalizeIndex]?.env?.VERDICT).toBe(
+      ["$", "{{ steps.merge-verdict.outputs.verdict }}"].join(""),
+    );
+    const finalizeRun = evaluateSteps[finalizeIndex]?.run ?? "";
+    const statusAt = finalizeRun.indexOf('"$latest" == "completed"');
+    const staleAt = finalizeRun.indexOf('"$VERDICT" == "STALE"');
+    expect(statusAt).toBeGreaterThan(-1);
+    expect(staleAt).toBeGreaterThan(statusAt);
+    expect(finalizeRun).toContain(["check-runs/", "$", "{CHECK_ID}"].join(""));
+    expect(finalizeRun).toContain("--method PATCH");
+    expect(finalizeRun).toContain("conclusion=failure");
+    expect(finalizeRun).toContain("conclusion=action_required");
+    expect(finalizeRun).toContain("Merge Verdict: ERROR");
+    expect(finalizeRun).toContain("Merge Verdict: STALE");
     expect(evaluateSteps[finalizeIndex]?.run).not.toContain("check_name=merge-verdict");
 
     const verifyStep = evaluateSteps.find((step) => step.run?.includes("sha256sum -c -"));
@@ -345,7 +355,7 @@ describe("reusable merge-verdict workflow", () => {
       copyFileSync(join(fixturesDir, "gh-stub.sh"), ghStub);
       chmodSync(ghStub, 0o755);
       const validSha = "0123456789abcdef0123456789abcdef01234567";
-      const run = (latestStatus: string) => {
+      const run = (latestStatus: string, verdict = "") => {
         const caseDir = mkdtempSync(join(tempDir, "case-"));
         const ghLogPath = join(caseDir, "gh.log");
         writeFileSync(ghLogPath, "");
@@ -358,6 +368,7 @@ describe("reusable merge-verdict workflow", () => {
             GH_TOKEN: "test-token",
             HEAD_SHA: validSha,
             CHECK_ID: "12345",
+            VERDICT: verdict,
             STUB_GH_EXIT: "0",
             STUB_GH_STDOUT: latestStatus,
             STUB_GH_LOG: ghLogPath,
@@ -378,6 +389,20 @@ describe("reusable merge-verdict workflow", () => {
       expect(stillInProgress.ghLog).toContain("status=completed");
       expect(stillInProgress.ghLog).toContain("conclusion=failure");
       expect(stillInProgress.ghLog).toContain("output[title]=Merge Verdict: ERROR");
+
+      const staleOpen = run("in_progress", "STALE");
+      expect(staleOpen.result.status).toBe(0);
+      expect(staleOpen.ghLog).toContain("conclusion=action_required");
+      expect(staleOpen.ghLog).toContain("output[title]=Merge Verdict: STALE");
+      expect(staleOpen.ghLog).not.toContain("conclusion=failure");
+
+      const staleDone = run("completed", "STALE");
+      expect(staleDone.result.status).toBe(0);
+      expect(staleDone.ghLog).not.toContain("--method PATCH");
+
+      const pendingOpen = run("in_progress", "PENDING");
+      expect(pendingOpen.result.status).toBe(0);
+      expect(pendingOpen.ghLog).not.toContain("--method PATCH");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -440,6 +465,14 @@ describe("reusable merge-verdict workflow", () => {
       expect(invalidName.result.status).toBe(1);
       expect(invalidName.result.stdout).toContain("Invalid merge-verdict check name.");
       expect(readFileSync(invalidName.ghLogPath, "utf8")).toBe("");
+
+      const spacedName = run(validSha, "policy gate");
+      expect(spacedName.result.status).toBe(0);
+      expect(readFileSync(spacedName.ghLogPath, "utf8")).toContain("name=policy gate");
+
+      const slashedName = run(validSha, "runner / test");
+      expect(slashedName.result.status).toBe(0);
+      expect(readFileSync(slashedName.ghLogPath, "utf8")).toContain("name=runner / test");
 
       const published = run(validSha);
       expect(published.result.status).toBe(0);
