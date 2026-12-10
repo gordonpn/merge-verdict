@@ -2989,6 +2989,10 @@ None.`,
     ],
     ["bold Retract this too with period", "**Retract this too**."],
     ["bold Withdraw this as well with period", "**Withdraw this as well**."],
+    [
+      "bare Retracted after en dash lead-in",
+      "The check passed \u2013 Retracted \u2013 this was expected.",
+    ],
   ])("marks bare retraction and this-too forms resolved (%s)", (_label, prose) => {
     const body = [
       "## Verdict: REQUEST CHANGES",
@@ -3035,6 +3039,18 @@ None.`,
     ],
     ["question Retracted", "**Retracted?**"],
     ["question Retract this too", "**Retract this too?**"],
+    [
+      "same-sentence Retracted with ongoing defect",
+      "Retracted: the earlier fix was reverted, so the null check is missing.",
+    ],
+    [
+      "same-sentence Retracted em dash with defect verb",
+      "**Retracted** \u2014 the writer drops the null check.",
+    ],
+    [
+      "same-sentence Retract this too with ongoing defect",
+      "**Retract this too** \u2014 empty input crashes.",
+    ],
   ])(
     "keeps negated, attributive, conditional, and re-opened defects blocking (%s)",
     (_label, prose) => {

@@ -51,7 +51,7 @@ const RETRACTION_PATTERNS: readonly RegExp[] = [
   /(?:^|[.!?;:,\u2014]\s*|[-*•]\s+)no regression(?:\s+(?:here|introduced|in this (?:diff|pr|change)|was\s+introduced(?:\s+(?:here|by this (?:change|diff|pr)))?))?(?=[.!?;]|$)/i,
   /\b(?:retract|withdraw)(?:ing|ed|n|s)? (?:this|the|my)(?: (?:blocker|critical|high|medium|low))? (?:finding|high|medium|defect|bug|severity|concern|item)\b/i,
   /\b(?:retract|withdraw)(?:ing|ed|s)? this(?:\s+(?:too|as\s+well))?(?=\s*(?:[.!?;:,\u2013\u2014]|-(?=\s)|$))/i,
-  /(?:^|[.!?;:\u2014]\s*|[-*•]\s+)(?:retracted|withdrawn)(?=\s*(?:[.!?;:,\u2013\u2014]|-(?=\s)|$))/i,
+  /(?:^|[.!?;:\u2013\u2014]\s*|[-*•]\s+)(?:retracted|withdrawn)(?=\s*(?:[.!?;:,\u2013\u2014]|-(?=\s)|$))/i,
   /\bdowngrad(?:e|ed|ing)\b[^.\n]*(?:no confirmed defect|advisory|not a defect|non-blocking|not report(?:ing)? it as material)\b/i,
   /\b(?:this is|place it as an?) advisory\b[^.\n]*\bnot (?:blocker|critical|high|medium)\b/i,
   /\bconfirmed ok(?=[.!?;]|$)/i,
@@ -640,7 +640,11 @@ function matchesStandaloneRetraction(prose: string): boolean {
       const prefix = prose.slice(0, match.index);
       const clausePrefix = prefix.slice(prefix.lastIndexOf(";") + 1);
       const trailing = prose.slice(match.index + match[0].length);
-      if (!DISQUALIFYING_PREFIX.test(clausePrefix) && !TRAILING_CONTRAST.test(trailing)) {
+      if (
+        !DISQUALIFYING_PREFIX.test(clausePrefix) &&
+        !TRAILING_CONTRAST.test(trailing) &&
+        !assertsOngoingDefect(trailing)
+      ) {
         return true;
       }
     }
