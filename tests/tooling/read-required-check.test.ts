@@ -27,10 +27,7 @@ describe("read approval.requiredCheck", () => {
       "---\n",
       "required_checks:\n  - test\n",
       "approval:\n    providers:\n      - none\n",
-      "approval:\n  required_check:\n",
-      'approval:\n  required_check: ""\n',
-      'approval:\n  required_check: "   "\n',
-      "approval:\n  required_check:   \n",
+      "approval:\n  providers: [none]\n",
     ];
 
     for (const source of samples) {
@@ -84,24 +81,40 @@ approval:
     expect(run('{"approval":{"required_check":1}}\n').status).toBe(1);
   });
 
-  it("accepts identical dual keys and rejects conflicts, non-strings, and invalid names", () => {
+  it("accepts names the config schema accepts and rejects non-strings", () => {
     const same = run("approval:\n  required_check: custom-gate\n  requiredCheck: custom-gate\n");
     const conflict = run("approval:\n  required_check: one\n  requiredCheck: two\n");
+    const parentheses = run('approval:\n  required_check: "Merge Verdict (required)"\n');
+    const flow = run("approval:\n  providers: [none]\n  required_check: policy gate\n");
+    const unicode = run('approval:\n  required_check: "\\u004D"\n');
+    const literal = run("approval:\n  required_check: merge-verdict;rm\n");
+    const colon = run("approval:\n  required_check: policy:gate\n");
+    const block = run("approval:\n  required_check: |\n    custom-gate\n");
     const number = run("approval:\n  required_check: 1\n");
+    const hex = run("approval:\n  required_check: 0x10\n");
     const bool = run("approval:\n  required_check: true\n");
     const nil = run("approval:\n  required_check: null\n");
-    const injected = run("approval:\n  required_check: merge-verdict;rm\n");
-    const colon = run("approval:\n  required_check: policy:gate\n");
+    const blank = run('approval:\n  required_check: ""\n');
+    const spaces = run('approval:\n  required_check: "   "\n');
+    const emptyKey = run("approval:\n  required_check:\n");
 
-    expect(same.status).toBe(0);
-    expect(same.stdout).toBe("custom-gate\n");
+    expect(same).toMatchObject({ status: 0, stdout: "custom-gate\n" });
+    expect(parentheses).toMatchObject({ status: 0, stdout: "Merge Verdict (required)\n" });
+    expect(flow).toMatchObject({ status: 0, stdout: "policy gate\n" });
+    expect(unicode).toMatchObject({ status: 0, stdout: "M\n" });
+    expect(literal).toMatchObject({ status: 0, stdout: "merge-verdict;rm\n" });
+    expect(colon).toMatchObject({ status: 0, stdout: "policy:gate\n" });
+    expect(block).toMatchObject({ status: 0, stdout: "custom-gate\n" });
     expect(conflict.status).toBe(1);
     expect(number.status).toBe(1);
+    expect(hex.status).toBe(1);
     expect(bool.status).toBe(1);
     expect(nil.status).toBe(1);
-    expect(injected.status).toBe(1);
-    expect(colon.status).toBe(1);
-    expect(injected.stderr).toContain("Invalid merge-verdict check name.");
+    expect(blank.status).toBe(1);
+    expect(spaces.status).toBe(1);
+    expect(emptyKey.status).toBe(1);
+    expect(blank.stderr).toContain("must not be blank");
+    expect(hex.stderr).toContain("must be a string");
   });
 
   it("rejects non-mapping documents and unsupported syntax", () => {
@@ -109,9 +122,9 @@ approval:
       "- just-a-list\n",
       "just-a-scalar\n",
       "approval: true\n",
-      "approval:\n  required_check: |\n    custom-gate\n",
       "approval:\n\trequired_check: custom-gate\n",
       "approval:\n  required_check: custom-gate\napproval:\n  required_check: other\n",
+      'approval:\n  required_check: "bad\\nname"\n',
     ];
 
     for (const source of cases) {

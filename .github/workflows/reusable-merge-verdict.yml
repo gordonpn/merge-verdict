@@ -161,7 +161,7 @@ jobs:
             echo "::error::config_path must be a normalized repository-relative file path."
             exit 1
           }
-          if [[ -z "${CONFIG_PATH}" || "${CONFIG_PATH}" == /* || "${CONFIG_PATH}" == *\\* || "${CONFIG_PATH}" == *:* || "${CONFIG_PATH}" == *'?'* || "${CONFIG_PATH}" == *'#'* || "${CONFIG_PATH}" == *'%'* ]]; then
+          if [[ -z "${CONFIG_PATH}" || "${CONFIG_PATH}" == /* || "${CONFIG_PATH}" == *\\* || "${CONFIG_PATH}" == *:* ]]; then
             reject_config_path
           fi
           if [[ "${CONFIG_PATH}" =~ [[:space:][:cntrl:]] ]]; then
@@ -177,16 +177,61 @@ jobs:
             echo "::error::Invalid base SHA for policy lookup."
             exit 1
           fi
-          payload="$(gh api "repos/${GITHUB_REPOSITORY}/contents/${CONFIG_PATH}?ref=${BASE_SHA}")"
+          # Encode each segment. The collector accepts ?, #, and % in a relative path.
+          encoded_path="$(printf '%s' "${CONFIG_PATH}" | jq -sRr 'split("/") | map(@uri) | join("/")')"
+          payload=""
+          lookup_error=""
+          error_file="$(mktemp)"
+          for delay in 1 2 0; do
+            if payload="$(gh api "repos/${GITHUB_REPOSITORY}/contents/${encoded_path}?ref=${BASE_SHA}" 2>"${error_file}")"; then
+              lookup_error=""
+              break
+            fi
+            lookup_error="$(cat "${error_file}")"
+            payload=""
+            if [[ "${delay}" == 0 ]] || ! grep -Eiq 'HTTP (429|5[0-9]{2})|HTTP 403.*(rate limit|abuse)|API rate limit exceeded|secondary rate limit' <<< "${lookup_error}"; then
+              break
+            fi
+            sleep "${delay}"
+          done
+          rm -f "${error_file}"
+          if [[ -n "${lookup_error}" ]]; then
+            printf '%s\n' "${lookup_error}" >&2
+            echo "::error::Unable to read the base policy. Verify contents access or redispatch after GitHub recovers."
+            exit 1
+          fi
           file_type="$(printf '%s\n' "${payload}" | jq -r '.type')"
           encoding="$(printf '%s\n' "${payload}" | jq -r '.encoding')"
           if [[ "${file_type}" != "file" || "${encoding}" != "base64" ]]; then
             echo "::error::Policy at the base revision must be a base64 file."
             exit 1
           fi
+          # The reader imports the same yaml package as the action. Install only that
+          # package when the runtime checkout has not already provided it, so the
+          # check name is known before the full pnpm install.
+          yaml_link=".merge-verdict-runtime/scripts/node_modules/yaml"
+          if [[ ! -e "${yaml_link}" ]]; then
+            yaml_prefix="${RUNNER_TEMP:-/tmp}/mv-policy-yaml"
+            installed=""
+            for delay in 1 2 0; do
+              if npm install --ignore-scripts --no-package-lock --prefix "${yaml_prefix}" yaml@2.9.1; then
+                installed="true"
+                break
+              fi
+              if [[ "${delay}" == 0 ]]; then
+                break
+              fi
+              sleep "${delay}"
+            done
+            if [[ "${installed}" != "true" ]]; then
+              echo "::error::Unable to install the policy YAML parser."
+              exit 1
+            fi
+            mkdir -p ".merge-verdict-runtime/scripts/node_modules"
+            ln -s "${yaml_prefix}/node_modules/yaml" "${yaml_link}"
+          fi
           check_name="$(printf '%s\n' "${payload}" | jq -r '.content' | tr -d '\n\r' | base64 -d | node .merge-verdict-runtime/scripts/read-required-check.mjs)"
-          check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'
-          if [[ ! "${check_name}" =~ $check_name_pattern ]]; then
+          if [[ -z "${check_name}" || "${check_name}" =~ [[:cntrl:]] ]]; then
             echo "::error::Invalid merge-verdict check name."
             exit 1
           fi
@@ -272,8 +317,7 @@ jobs:
             echo "::error::Invalid resolved head SHA."
             exit 1
           fi
-          check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'
-          if [[ ! "$CHECK_NAME" =~ $check_name_pattern ]]; then
+          if [[ -z "$CHECK_NAME" || "$CHECK_NAME" =~ [[:cntrl:]] ]]; then
             echo "::error::Invalid merge-verdict check name."
             exit 1
           fi
@@ -388,15 +432,15 @@ jobs:
             echo "::error::Refusing to publish a merge-verdict check without a resolved head SHA."
             exit 1
           fi
-          check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'
-          if [[ ! "$CHECK_NAME" =~ $check_name_pattern ]]; then
+          if [[ "$CHECK_NAME" =~ [[:cntrl:]] ]]; then
             echo "::error::Invalid merge-verdict check name."
             exit 1
           fi
           # Same-run evaluate does not start when resolve-head fails. A prior run
           # may still hold an in_progress check for this SHA. Update that run.
+          # env.CHECK_NAME keeps the policy name out of the jq program text.
           existing_id="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?per_page=100" \
-            --jq "[.check_runs[] | select(.name==\"${CHECK_NAME}\" and .status==\"in_progress\") | .id] | first // empty")"
+            --jq '[.check_runs[] | select(.name == env.CHECK_NAME and .status == "in_progress") | .id] | first // empty')"
           if [[ "$existing_id" =~ ^[0-9]+$ ]]; then
             gh api --method PATCH "repos/${GITHUB_REPOSITORY}/check-runs/${existing_id}" \
               -f status=completed \

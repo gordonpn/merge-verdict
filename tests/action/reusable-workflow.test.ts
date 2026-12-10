@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -220,7 +221,14 @@ describe("reusable merge-verdict workflow", () => {
     expect(policyStep?.env?.CONFIG_PATH).toBe(["$", "{{ inputs.config_path }}"].join(""));
     expect(policyStep?.run).toContain(["?ref=", "$", "{BASE_SHA}"].join(""));
     expect(policyStep?.run).toContain("read-required-check.mjs");
+    expect(policyStep?.run).toContain("yaml@2.9.1");
+    expect(policyStep?.run).toContain("map(@uri)");
+    expect(policyStep?.run).toContain("for delay in 1 2 0");
+    expect(policyStep?.run).not.toContain("check_name_pattern");
     expect(policyStep?.run).not.toContain("inputs.check_name");
+    expect(
+      readFileSync(fileURLToPath(new URL("../../pnpm-lock.yaml", import.meta.url)), "utf8"),
+    ).toContain("\n  yaml@2.9.1:\n");
     expect(policyStep?.run).not.toContain("steps.head.outputs.sha");
 
     const bundleCheckStep = resolveSteps.find((step) => step.id === "bundle-check");
@@ -252,9 +260,8 @@ describe("reusable merge-verdict workflow", () => {
     expect(evaluateSteps[invalidateIndex]?.run).toContain("--jq '.id'");
     expect(evaluateSteps[invalidateIndex]?.run).toContain('name="$CHECK_NAME"');
     expect(evaluateSteps[invalidateIndex]?.run).toContain('external_id="merge-verdict:');
-    expect(evaluateSteps[invalidateIndex]?.run).toContain(
-      "check_name_pattern='^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,99}$'",
-    );
+    expect(evaluateSteps[invalidateIndex]?.run).toContain('"$CHECK_NAME" =~ [[:cntrl:]]');
+    expect(evaluateSteps[invalidateIndex]?.run).not.toContain("check_name_pattern");
     expect(evaluateSteps[finalizeIndex]?.if).toBe(
       ["$", "{{ always() && steps.mark-in-progress.outcome == 'success' }}"].join(""),
     );
@@ -449,7 +456,12 @@ describe("reusable merge-verdict workflow", () => {
     );
     expect(report?.permissions).toEqual({ checks: "write" });
     expect(report?.concurrency).toEqual(workflow.jobs?.evaluate?.concurrency);
+    expect(report?.steps?.[0]?.env?.CHECK_NAME).toBe(
+      ["$", "{{ needs.resolve-head.outputs.check_name }}"].join(""),
+    );
     expect(reportScript).toContain("conclusion=failure");
+    expect(reportScript).toContain("env.CHECK_NAME");
+    expect(reportScript).not.toContain(["$", "{CHECK_NAME}"].join(""));
     expect(reportScript).toContain(
       "Refusing to publish a merge-verdict check without a resolved head SHA.",
     );
@@ -497,10 +509,17 @@ describe("reusable merge-verdict workflow", () => {
       expect(rejected.result.stdout).toContain("Refusing to publish");
       expect(readFileSync(rejected.ghLogPath, "utf8")).toBe("");
 
-      const invalidName = run(validSha, "merge-verdict;rm");
+      const invalidName = run(validSha, "merge\nverdict");
       expect(invalidName.result.status).toBe(1);
       expect(invalidName.result.stdout).toContain("Invalid merge-verdict check name.");
       expect(readFileSync(invalidName.ghLogPath, "utf8")).toBe("");
+
+      const literalName = run(validSha, "Merge Verdict (required);echo injected");
+      expect(literalName.result.status).toBe(0);
+      expect(literalName.result.stdout).not.toContain("injected");
+      expect(readFileSync(literalName.ghLogPath, "utf8")).toContain(
+        "name=Merge Verdict (required);echo injected",
+      );
 
       const spacedName = run(validSha, "policy gate");
       expect(spacedName.result.status).toBe(0);
@@ -561,6 +580,11 @@ describe("reusable merge-verdict workflow", () => {
         fileURLToPath(new URL("../../scripts/read-required-check.mjs", import.meta.url)),
         join(runtimeScripts, "read-required-check.mjs"),
       );
+      mkdirSync(join(runtimeScripts, "node_modules"));
+      symlinkSync(
+        fileURLToPath(new URL("../../node_modules/yaml", import.meta.url)),
+        join(runtimeScripts, "node_modules", "yaml"),
+      );
 
       const baseSha = "fedcba9876543210fedcba9876543210fedcba98";
       const headSha = "0123456789abcdef0123456789abcdef01234567";
@@ -598,6 +622,16 @@ describe("reusable merge-verdict workflow", () => {
       const omitted = run(".github/merge-verdict.yml", "approval:\n  providers:\n    - none\n");
       expect(omitted.result.status).toBe(0);
       expect(readFileSync(omitted.outputPath, "utf8")).toBe("check_name=merge-verdict\n");
+
+      const customPath = run(
+        ".github/policy#name.yml",
+        "approval:\n  required_check: policy gate\n",
+      );
+      expect(customPath.result.status).toBe(0);
+      expect(readFileSync(customPath.outputPath, "utf8")).toBe("check_name=policy gate\n");
+      expect(readFileSync(customPath.ghLogPath, "utf8")).toContain(
+        `contents/.github/policy%23name.yml?ref=${baseSha}`,
+      );
 
       const escaped = run("../secrets.yml", "approval:\n  required_check: policy gate\n");
       expect(escaped.result.status).toBe(1);
