@@ -2940,4 +2940,127 @@ None.`,
     expect(result.findings[0]?.isBlocking).toBe(true);
     expect(result.findings[0]?.isResolved).toBe(false);
   });
+
+  it("ignores findings from DeepSeek review 6253561731 retracted with bare bold Retracted and Retract this too", () => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      "### 1. HIGH: `if:` on `existing-tag` capture is checked via `$?` after `if`, which is always 0",
+      "",
+      "**Retracted** \u2014 `$?` is correctly captured in both `existing-tag` and the publish script because the assignment is the first command in the `else` body. Not a defect.",
+      "",
+      `### 2. HIGH: \`git show "\${["$", "{RELEASE_VERSION}"].join("")}:SHA256SUMS.txt"\` trusts the remote tag, but the \`descendant_count\` / embedding checks permit the tag commit to redecorate files independently`,
+      "",
+      "**Retracted** \u2014 the whitelist plus `sha256sum -c` plus `cmp -s` against the embedded source's `action.yml` closes the obvious path. The remaining trust is: `dist/action.js` is verified by the rebuild of `embedded_sha`; `action.yml` is verified by `cmp`; `dist/action.js.map` is not independently rebuilt/compared to `embedded_sha`'s output, only covered by the tag-internal `SHA256SUMS.txt` (attacker-controllable tamper requires the tag itself to be forged, which is the same trust level as the release assets).",
+      "",
+      "**Retract this too** \u2014 the tag is the trust boundary; if an attacker can push a tag, they own the release regardless.",
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: "retracted-6253561731",
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(2);
+    expect(
+      result.findings.map((finding) => [finding.severity, finding.isBlocking, finding.isResolved]),
+    ).toEqual([
+      ["HIGH", false, true],
+      ["HIGH", false, true],
+    ]);
+  });
+
+  it.each([
+    ["bare bold Retracted with em dash", "**Retracted** \u2014 not an issue."],
+    ["bare bold Retracted with colon", "**Retracted:** duplicate of the guard above."],
+    ["bare bold Retracted with period", "**Retracted**."],
+    ["bare Withdrawn with em dash", "Withdrawn \u2014 covered by the allowlist."],
+    [
+      "bold Retract this too with em dash",
+      "**Retract this too** \u2014 the tag is the trust boundary.",
+    ],
+    ["bold Retract this too with period", "**Retract this too**."],
+    ["bold Withdraw this as well with period", "**Withdraw this as well**."],
+  ])("marks bare retraction and this-too forms resolved (%s)", (_label, prose) => {
+    const body = [
+      "## Verdict: REQUEST CHANGES",
+      "",
+      "## Material Findings",
+      "",
+      `### 1. HIGH: Withdrawn item (${_label})`,
+      prose,
+    ].join("\n");
+
+    const result = normalizeDeepSeekReviewer({
+      headSha,
+      reviews: [
+        {
+          ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+          body,
+          bodyDigest: `bare-retracted-${_label}`,
+        },
+      ],
+    });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.isBlocking).toBe(false);
+    expect(result.findings[0]?.isResolved).toBe(true);
+  });
+
+  it.each([
+    ["negated Not retracted", "Not retracted \u2014 the guard is missing."],
+    ["attributive retracted commit", "The retracted commit still breaks auth."],
+    [
+      "conditional Retracted only if",
+      "**Retracted** \u2014 only if the caller checks permissions.",
+    ],
+    ["trailing contrast Retracted but", "**Retracted** \u2014 but the race condition remains."],
+    [
+      "Retracted followed by ongoing defect sentence",
+      "**Retracted** \u2014 the obvious path is closed. The writer still drops the null check.",
+    ],
+    ["conditional Retract this too if", "**Retract this too** if tests pass."],
+    ["imperative negation Do not retract this too", "Do not **retract this too**."],
+    [
+      "Retract this too followed by missing guard sentence",
+      "**Retract this too** \u2014 the tag is the trust boundary. The null check is still missing.",
+    ],
+    ["question Retracted", "**Retracted?**"],
+    ["question Retract this too", "**Retract this too?**"],
+  ])(
+    "keeps negated, attributive, conditional, and re-opened defects blocking (%s)",
+    (_label, prose) => {
+      const body = [
+        "## Verdict: REQUEST CHANGES",
+        "",
+        "## Material Findings",
+        "",
+        `### 1. HIGH: Open defect (${_label})`,
+        prose,
+      ].join("\n");
+
+      const result = normalizeDeepSeekReviewer({
+        headSha,
+        reviews: [
+          {
+            ...makeSubsectionReview("REQUEST CHANGES", "## Unverified Assumptions"),
+            body,
+            bodyDigest: `bare-retracted-negative-${_label}`,
+          },
+        ],
+      });
+
+      expect(result.findings).toHaveLength(1);
+      expect(result.findings[0]?.isBlocking).toBe(true);
+      expect(result.findings[0]?.isResolved).toBe(false);
+    },
+  );
 });
