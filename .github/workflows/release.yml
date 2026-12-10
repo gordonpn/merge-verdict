@@ -1,0 +1,346 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic release tag to validate and publish (for example v0.1.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate and smoke-test release artifacts without tagging or publishing"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: runner / release-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      source_sha: ${{ steps.stage.outputs.source_sha }}
+      artifact_name: ${{ steps.stage.outputs.artifact_name }}
+      bundle_sha256: ${{ steps.stage.outputs.bundle_sha256 }}
+    steps:
+      - name: Validate release version format and default branch ref
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid semantic version tag '$RELEASE_VERSION'. Expected vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME_VAL" != "$DEFAULT_BRANCH" ]]; then
+            echo "::error::Release workflow must be dispatched from default branch '$DEFAULT_BRANCH', got '$GITHUB_REF_NAME_VAL'."
+            exit 1
+          fi
+
+      - name: Checkout trusted default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert trusted default branch checkout
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EXPECTED_REPOSITORY: ${{ github.repository }}
+        run: bash scripts/assert-default-branch.sh
+
+      - name: Verify release version matches package and engine versions
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          expected="${RELEASE_VERSION#v}"
+          pkg_version="$(jq -r .version package.json)"
+          src_version="$(sed -n 's/^export const VERSION = "\([^"]*\)";$/\1/p' src/index.ts)"
+          if [[ "$pkg_version" != "$expected" || "$src_version" != "$expected" ]]; then
+            echo "::error::Release version '$expected' does not match package.json ('$pkg_version') and src/index.ts ('$src_version')."
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run typecheck, lint, tests, and bundle checks
+        run: |
+          set -euo pipefail
+          pnpm run typecheck
+          pnpm run lint
+          pnpm test
+          pnpm run test:build
+
+      - name: Stage and smoke-test standalone Action release bundle
+        id: stage
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          for required_file in action.yml dist/action.js dist/action.js.map; do
+            if [[ ! -f "$required_file" ]]; then
+              echo "::error::Missing required build artifact '$required_file'."
+              exit 1
+            fi
+          done
+          smoke_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/merge-verdict-smoke-XXXXXX")"
+          mkdir -p "$smoke_dir/dist"
+          cp dist/action.js "$smoke_dir/dist/action.js"
+          printf '{"type":"module"}\n' > "$smoke_dir/package.json"
+          MERGE_VERDICT_DISABLE_AUTORUN=true node "$smoke_dir/dist/action.js"
+          rm -rf "$smoke_dir"
+
+          stage_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/merge-verdict-release-XXXXXX")"
+          mkdir -p "$stage_dir/dist"
+          cp action.yml "$stage_dir/action.yml"
+          cp dist/action.js dist/action.js.map "$stage_dir/dist/"
+          (
+            cd "$stage_dir"
+            sha256sum action.yml dist/action.js dist/action.js.map > SHA256SUMS.txt
+          )
+          bundle_sha256="$(sha256sum "$stage_dir/dist/action.js" | cut -d' ' -f1)"
+          source_sha="$(git rev-parse HEAD)"
+          {
+            echo "stage_dir=$stage_dir"
+            echo "source_sha=$source_sha"
+            echo "bundle_sha256=$bundle_sha256"
+            echo "artifact_name=merge-verdict-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.stage.outputs.artifact_name }}
+          path: ${{ steps.stage.outputs.stage_dir }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: runner / release-publish
+    needs: verify
+    if: ${{ inputs.dry_run == false && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout verified default-branch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - id: existing-tag
+        name: Detect an existing release tag
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            lookup_rc=$?
+            if [[ "$lookup_rc" -ne 2 ]]; then
+              echo "::error::Unable to look up tag '$RELEASE_VERSION' (git ls-remote exit $lookup_rc)."
+              exit 1
+            fi
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup pnpm
+        if: steps.existing-tag.outputs.exists == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        if: steps.existing-tag.outputs.exists == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Download verified release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.verify.outputs.artifact_name }}
+          path: ${{ runner.temp }}/release-stage
+
+      - name: Verify release checksums and cross-job bundle provenance
+        env:
+          STAGE_DIR: ${{ runner.temp }}/release-stage
+          EXPECTED_BUNDLE_SHA256: ${{ needs.verify.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$EXPECTED_BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid verified bundle SHA-256 digest '$EXPECTED_BUNDLE_SHA256'."
+            exit 1
+          fi
+          (
+            cd "$STAGE_DIR"
+            sha256sum -c SHA256SUMS.txt
+          )
+          printf '%s  %s/dist/action.js\n' "$EXPECTED_BUNDLE_SHA256" "$STAGE_DIR" | sha256sum -c -
+
+      - name: Create parent-linked release tag and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ needs.verify.outputs.source_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          STAGE_DIR: ${{ runner.temp }}/release-stage
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid verified source SHA '$SOURCE_SHA'."
+            exit 1
+          fi
+          release_view_err="${RUNNER_TEMP:-/tmp}/merge-verdict-release-view"
+          if gh release view "$RELEASE_VERSION" >/dev/null 2>"$release_view_err"; then
+            echo "::error::GitHub Release '$RELEASE_VERSION' already exists."
+            exit 1
+          else
+            if ! grep -F -q "release not found" "$release_view_err"; then
+              echo "::error::Unable to check GitHub Release '$RELEASE_VERSION'."
+              exit 1
+            fi
+          fi
+          asset_dir="$STAGE_DIR"
+          provenance_sha="$SOURCE_SHA"
+          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_VERSION}" >/dev/null; then
+            git fetch --no-tags origin "+refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
+            tagged_subject="$(git log -1 --format=%s "${RELEASE_VERSION}^{commit}")"
+            sha_pattern='[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+            if [[ "$tagged_subject" != "release: publish ${RELEASE_VERSION} from "$sha_pattern ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' subject is '$tagged_subject'."
+              exit 1
+            fi
+            embedded_sha="${tagged_subject#release: publish ${RELEASE_VERSION} from }"
+            tag_parent_sha="$(git rev-parse "${RELEASE_VERSION}^{commit}^")"
+            if [[ "$tag_parent_sha" != "$embedded_sha" ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' parent is '$tag_parent_sha', expected embedded source '$embedded_sha'."
+              exit 1
+            fi
+            descendant_count="$(git rev-list --count "${embedded_sha}..${RELEASE_VERSION}^{commit}")"
+            if [[ "$descendant_count" != "1" ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' is not a single commit on top of '$embedded_sha' (count '$descendant_count')."
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$embedded_sha" "origin/${DEFAULT_BRANCH}"; then
+              echo "::error::Existing tag '$RELEASE_VERSION' source '$embedded_sha' is not on '$DEFAULT_BRANCH'."
+              exit 1
+            fi
+            asset_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/merge-verdict-tag-XXXXXX")"
+            git show "${RELEASE_VERSION}:SHA256SUMS.txt" > "$asset_dir/SHA256SUMS.txt"
+            while read -r digest filename; do
+              [[ -n "$digest" ]] || continue
+              if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+                echo "::error::Existing tag '$RELEASE_VERSION' checksum digest for '$filename' is invalid."
+                exit 1
+              fi
+              if [[ "$filename" != "action.yml" && "$filename" != "dist/action.js" && "$filename" != "dist/action.js.map" ]]; then
+                echo "::error::Existing tag '$RELEASE_VERSION' checksum lists unexpected file '$filename'."
+                exit 1
+              fi
+              mkdir -p "$asset_dir/$(dirname -- "$filename")"
+              git show "${RELEASE_VERSION}:${filename}" > "$asset_dir/$filename"
+            done < "$asset_dir/SHA256SUMS.txt"
+            (
+              cd "$asset_dir"
+              sha256sum -c SHA256SUMS.txt
+            )
+            for required in action.yml dist/action.js dist/action.js.map; do
+              if [[ ! -f "$asset_dir/$required" ]]; then
+                echo "::error::Existing tag '$RELEASE_VERSION' is missing '$required'."
+                exit 1
+              fi
+            done
+            if ! git show "${embedded_sha}:action.yml" | cmp -s - "$asset_dir/action.yml"; then
+              echo "::error::Existing tag '$RELEASE_VERSION' action.yml does not match '$embedded_sha'."
+              exit 1
+            fi
+            rebuild_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/merge-verdict-rebuild-XXXXXX")"
+            git archive --format=tar "$embedded_sha" | tar -x -C "$rebuild_dir"
+            (
+              cd "$rebuild_dir"
+              pnpm install --frozen-lockfile
+              pnpm run build
+            )
+            rebuilt_bundle="$(sha256sum "$rebuild_dir/dist/action.js" | cut -d' ' -f1)"
+            tagged_bundle="$(sha256sum "$asset_dir/dist/action.js" | cut -d' ' -f1)"
+            if [[ "$rebuilt_bundle" != "$tagged_bundle" ]]; then
+              echo "::error::Existing tag '$RELEASE_VERSION' bundle '$tagged_bundle' does not match the rebuild of '$embedded_sha' ('$rebuilt_bundle')."
+              exit 1
+            fi
+            provenance_sha="$embedded_sha"
+          else
+            lookup_rc=$?
+            if [[ "$lookup_rc" -ne 2 ]]; then
+              echo "::error::Unable to look up tag '$RELEASE_VERSION' (git ls-remote exit $lookup_rc)."
+              exit 1
+            fi
+            default_head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${DEFAULT_BRANCH}" --jq '.sha')"
+            if [[ "$default_head" != "$SOURCE_SHA" ]]; then
+              echo "::error::Default branch '$DEFAULT_BRANCH' moved from verified '$SOURCE_SHA' to '$default_head'; rerun release workflow."
+              exit 1
+            fi
+            mkdir -p dist
+            cp "$STAGE_DIR/action.yml" action.yml
+            cp "$STAGE_DIR/dist/action.js" dist/action.js
+            cp "$STAGE_DIR/dist/action.js.map" dist/action.js.map
+            cp "$STAGE_DIR/SHA256SUMS.txt" SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f action.yml dist/action.js dist/action.js.map SHA256SUMS.txt
+            git commit -q -m "release: publish $RELEASE_VERSION from $SOURCE_SHA"
+            git tag -a "$RELEASE_VERSION" -m "Merge Verdict $RELEASE_VERSION (source $SOURCE_SHA)"
+            git push origin "refs/tags/${RELEASE_VERSION}"
+          fi
+          release_notes="$(mktemp "${RUNNER_TEMP:-/tmp}/merge-verdict-notes-XXXXXX.md")"
+          trap 'rm -f "${release_notes:-}"' EXIT
+          {
+            echo "Automated release \`$RELEASE_VERSION\` built from default branch commit \`$provenance_sha\`."
+            echo ""
+            echo "The tagged release commit embeds \`dist/action.js\`, \`dist/action.js.map\`, and \`SHA256SUMS.txt\` directly on top of \`$provenance_sha\` without advancing \`$DEFAULT_BRANCH\`."
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo ""
+            echo '```text'
+            cat "$asset_dir/SHA256SUMS.txt"
+            echo '```'
+          } > "$release_notes"
+          gh release create "$RELEASE_VERSION" \
+            "$asset_dir/action.yml" \
+            "$asset_dir/dist/action.js" \
+            "$asset_dir/dist/action.js.map" \
+            "$asset_dir/SHA256SUMS.txt" \
+            --verify-tag \
+            --title "Merge Verdict $RELEASE_VERSION" \
+            --notes-file "$release_notes"
