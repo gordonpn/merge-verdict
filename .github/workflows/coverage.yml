@@ -75,7 +75,7 @@ jobs:
 
       - name: Report code coverage
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: zgosalvez/github-actions-report-lcov@7e6043a0e3ae37bc6e45291401ddea852fc750e5 # v7.2.3
+        uses: zgosalvez/github-actions-report-lcov@2a73236a4b2d358e5a9e98f2bf91029b915bc484 # v7.2.4
         with:
           coverage-files: coverage/lcov.info
           minimum-coverage: 80
